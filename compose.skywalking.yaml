@@ -1,0 +1,49 @@
+# SkyWalking 链路追踪（学习/本地排查用），叠加在 compose.yaml 之上使用：
+#   docker compose -f compose.yaml -f compose.skywalking.yaml up -d --build
+# 只启动 OAP + UI（应用在 IDEA 里跑时用这个）：
+#   docker compose -f compose.yaml -f compose.skywalking.yaml up -d oap ui
+# UI: http://localhost:8080
+#
+# 前提：项目根目录下已有 ./skywalking-agent（已加入 .gitignore，下载方式见 docs/skywalking.md）。
+
+services:
+  oap:
+    image: docker.1ms.run/apache/skywalking-oap-server:9.7.0
+    environment:
+      # H2 为内存存储，重启后数据清空，仅适合本地学习。
+      SW_STORAGE: h2
+      SW_HEALTH_CHECKER: default
+      JAVA_OPTS: "-Xms512m -Xmx1g"
+    ports:
+      - "11800:11800"   # agent 上报（gRPC）
+      - "12800:12800"   # UI 查询（HTTP）
+    healthcheck:
+      test: ["CMD-SHELL", "bash -c 'echo > /dev/tcp/127.0.0.1/11800' || exit 1"]
+      interval: 10s
+      timeout: 5s
+      retries: 30
+      start_period: 40s
+    restart: unless-stopped
+
+  ui:
+    image: docker.1ms.run/apache/skywalking-ui:9.7.0
+    environment:
+      SW_OAP_ADDRESS: http://oap:12800
+    ports:
+      - "8080:8080"
+    depends_on:
+      - oap
+    restart: unless-stopped
+
+  # 给 compose 里的应用容器挂上 agent。用 JAVA_TOOL_OPTIONS 注入，无需修改 Dockerfile。
+  app:
+    environment:
+      JAVA_TOOL_OPTIONS: >-
+        -javaagent:/skywalking-agent/skywalking-agent.jar
+        -Dskywalking.agent.service_name=hm-dianping
+        -Dskywalking.collector.backend_service=oap:11800
+    volumes:
+      - ./skywalking-agent:/skywalking-agent:ro
+    depends_on:
+      oap:
+        condition: service_healthy

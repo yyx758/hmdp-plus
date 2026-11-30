@@ -1,0 +1,10 @@
+<component name="ProjectRunConfigurationManager">
+  <configuration default="false" name="HmDianPingApplication (SkyWalking)" type="SpringBootApplicationConfigurationType" factoryName="Spring Boot">
+    <option name="MAIN_CLASS_NAME" value="com.hmdp.HmDianPingApplication" />
+    <module name="hm-dianping" />
+    <option name="VM_PARAMETERS" value="-javaagent:$PROJECT_DIR$/skywalking-agent/skywalking-agent.jar -Dskywalking.agent.service_name=hm-dianping -Dskywalking.collector.backend_service=127.0.0.1:11800" />
+    <method v="2">
+      <option name="Make" enabled="true" />
+    </method>
+  </configuration>
+</component>

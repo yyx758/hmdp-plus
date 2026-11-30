@@ -69,3 +69,6 @@ nginx-1.18.0/docs/
 nginx-1.18.0/html/index.html
 load-tests/jmeter/results/*.xml
 load-tests/jmeter/results/*.md
+
+### SkyWalking agent (downloaded locally, see docs/skywalking.md) ###
+/skywalking-agent/
