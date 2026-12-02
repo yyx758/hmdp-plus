@@ -46,7 +46,11 @@ docker compose -f compose.yaml -f compose.skywalking.yaml up -d --build
 
 ## 4. 已知限制
 
-- `/actuator/**`（Prometheus 抓取）已通过 trace-ignore 插件忽略：需把 `optional-plugins/apm-trace-ignore-plugin-*.jar` 复制到 `plugins/`，并加 `-Dskywalking.trace.ignore_path=/actuator/**`（运行配置和 compose 已带）。
+- `/actuator/**`（Prometheus 抓取）已通过 trace-ignore 插件忽略，本地需两步（`skywalking-agent/` 未入库，重新下载 agent 后要重做）：
+  1. 把 `optional-plugins/apm-trace-ignore-plugin-*.jar` 复制到 `plugins/`；
+  2. 新建 `config/apm-trace-ignore-plugin.config`，内容为 `trace.ignore_path=${SW_AGENT_TRACE_IGNORE_PATH:GET:/actuator/**}`，否则插件启动时报 `Fail to load ignore config file`。
+
+  匹配规则必须带 HTTP 方法前缀（9.x 的 endpoint 名形如 `GET:/actuator/prometheus`），写成 `/actuator/**` 不生效。运行配置和 compose 已带 `-Dskywalking.trace.ignore_path=GET:/actuator/**`。
 - 业务方法默认不生成 span，瀑布图中的“空白”即为业务代码自身耗时；需要时在方法上加 `@Trace`（`apm-toolkit-trace`）。
 - Caffeine 本地缓存不可见：项目使用 Caffeine 2.x，SkyWalking 的 Caffeine 插件仅支持 3.x。
 - H2 存储重启后数据清空；OAP 首次启动约需 1 分钟。
