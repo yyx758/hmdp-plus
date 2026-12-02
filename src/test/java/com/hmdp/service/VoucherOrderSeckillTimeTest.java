@@ -8,8 +8,11 @@ import com.hmdp.entity.VoucherOrder;
 import com.hmdp.kafka.outbox.SeckillOrderOutboxEvent;
 import com.hmdp.mapper.SeckillOrderOutboxMapper;
 import com.hmdp.mapper.VoucherOrderMapper;
+import com.hmdp.metrics.SeckillMetrics;
 import com.hmdp.service.impl.VoucherOrderServiceImpl;
 import com.hmdp.utils.UserHolder;
+import io.micrometer.core.instrument.Counter;
+import io.micrometer.core.instrument.simple.SimpleMeterRegistry;
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
@@ -42,6 +45,7 @@ class VoucherOrderSeckillTimeTest {
     private VoucherOrderMapper voucherOrderMapper;
     private ValueOperations<String, String> valueOperations;
     private HashOperations<String, Object, Object> hashOperations;
+    private SimpleMeterRegistry meterRegistry;
 
     @BeforeEach
     void setUp() {
@@ -74,6 +78,8 @@ class VoucherOrderSeckillTimeTest {
         ReflectionTestUtils.setField(service, "outboxMapper", outboxMapper);
         ReflectionTestUtils.setField(service, "baseMapper", voucherOrderMapper);
         ReflectionTestUtils.setField(service, "acceptanceMode", "redis-handoff");
+        meterRegistry = new SimpleMeterRegistry();
+        ReflectionTestUtils.setField(service, "seckillMetrics", new SeckillMetrics(meterRegistry));
 
         UserDTO user = new UserDTO();
         user.setId(7L);
@@ -109,6 +115,30 @@ class VoucherOrderSeckillTimeTest {
         assertEquals("PROCESSING", status.getStatus());
         assertEquals("资格已锁定，订单处理中", status.getMessage());
         Mockito.verifyNoInteractions(outboxService);
+        assertEquals(1.0, attempts("accepted"));
+    }
+
+    @Test
+    void recordsLuaRejectionAndUnconfirmedResultsAsMetrics() {
+        mockLuaResult(1L);
+        service.seckillVoucher(2L, "access-token");
+        mockLuaResult(2L);
+        service.seckillVoucher(2L, "access-token");
+        Mockito.when(redisTemplate.execute(
+                any(RedisScript.class), eq(Collections.emptyList()),
+                anyString(), anyString(), anyString(), anyString(), anyString(), anyString()))
+                .thenThrow(new RedisConnectionFailureException("connection reset"));
+        service.seckillVoucher(2L, "access-token");
+
+        assertEquals(1.0, attempts("sold_out"));
+        assertEquals(1.0, attempts("duplicate"));
+        assertEquals(1.0, attempts("unconfirmed"));
+        assertEquals(0.0, attempts("accepted"));
+    }
+
+    private double attempts(String result) {
+        Counter counter = meterRegistry.find("seckill.attempts").tag("result", result).counter();
+        return counter == null ? 0.0 : counter.count();
     }
 
     @Test

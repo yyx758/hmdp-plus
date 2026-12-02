@@ -2,6 +2,7 @@ package com.hmdp.service.impl;
 
 import com.baomidou.mybatisplus.extension.service.impl.ServiceImpl;
 import com.hmdp.dto.Result;
+import com.hmdp.metrics.SeckillMetrics;
 import com.hmdp.dto.SeckillOrderStatusDTO;
 import com.hmdp.dto.SeckillVoucherCacheDTO;
 import com.hmdp.entity.VoucherOrder;
@@ -80,6 +81,8 @@ public class VoucherOrderServiceImpl
     private ISeckillTopBuyerService seckillTopBuyerService;
     @Resource
     private IUserNotificationService userNotificationService;
+    @Resource
+    private SeckillMetrics seckillMetrics;
     @Value("${hmdp.seckill.acceptance-mode:redis-handoff}")
     private String acceptanceMode = "redis-handoff";
 
@@ -87,16 +90,20 @@ public class VoucherOrderServiceImpl
     public Result seckillVoucher(Long voucherId, String accessToken) {
         SeckillVoucherCacheDTO voucher = seckillVoucherCacheService.queryById(voucherId);
         if (voucher == null) {
+            seckillMetrics.record(SeckillMetrics.NOT_FOUND);
             return Result.fail("秒杀活动配置不存在");
         }
         LocalDateTime now = LocalDateTime.now();
         if (voucher.getStatus() == null || voucher.getStatus() != 1) {
+            seckillMetrics.record(SeckillMetrics.UNAVAILABLE);
             return Result.fail("秒杀券已下架或不可用");
         }
         if (voucher.getBeginTime() == null || now.isBefore(voucher.getBeginTime())) {
+            seckillMetrics.record(SeckillMetrics.NOT_STARTED);
             return Result.fail("秒杀尚未开始");
         }
         if (voucher.getEndTime() == null || now.isAfter(voucher.getEndTime())) {
+            seckillMetrics.record(SeckillMetrics.ENDED);
             return Result.fail("秒杀已经结束");
         }
 
@@ -116,6 +123,7 @@ public class VoucherOrderServiceImpl
                     tokenEnabled ? "1" : "0");
         } catch (RuntimeException e) {
             log.error("执行秒杀Lua时Redis连接中断，结果无法确认，orderId={}", orderId, e);
+            seckillMetrics.record(SeckillMetrics.UNCONFIRMED);
             return Result.fail("抢购结果未确认，请按订单号查询或刷新页面",
                     new SeckillOrderStatusDTO()
                             .setOrderId(orderId)
@@ -123,12 +131,14 @@ public class VoucherOrderServiceImpl
                             .setMessage("Redis执行结果未确认"));
         }
         if (code == null) {
+            seckillMetrics.record(SeckillMetrics.UNCONFIRMED);
             return Result.fail("抢购结果未确认，请按订单号查询或刷新页面",
                     new SeckillOrderStatusDTO()
                             .setOrderId(orderId)
                             .setStatus(SeckillOrderStatus.UNKNOWN.name())
                             .setMessage("Redis执行结果未确认"));
         }
+        seckillMetrics.recordLuaCode(code);
         if (code != 0L) {
             return Result.fail(resolveFailureMessage(code.intValue()));
         }

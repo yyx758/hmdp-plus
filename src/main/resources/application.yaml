@@ -235,3 +235,15 @@ logging:
     com.hmdp: info
   pattern:
     dateformat: mm:ss.SSS
+
+management:
+  endpoints:
+    web:
+      exposure:
+        include: health,prometheus     # 只暴露这两个端点
+  metrics:
+    tags:
+      application: hm-dianping         # 所有指标都带上应用名
+    distribution:
+      percentiles-histogram:
+        http.server.requests: true     # 输出直方图，后面才能算 P99

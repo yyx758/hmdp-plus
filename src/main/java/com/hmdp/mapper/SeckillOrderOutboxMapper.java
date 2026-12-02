@@ -9,6 +9,7 @@ import org.apache.ibatis.annotations.Update;
 
 import java.time.LocalDateTime;
 import java.util.List;
+import java.util.Map;
 
 public interface SeckillOrderOutboxMapper extends BaseMapper<SeckillOrderOutboxEvent> {
 
@@ -54,6 +55,16 @@ public interface SeckillOrderOutboxMapper extends BaseMapper<SeckillOrderOutboxE
             + "AND (relay_lease_until IS NULL OR relay_lease_until < NOW()) "
             + "ORDER BY id ASC LIMIT #{limit}")
     List<SeckillOrderOutboxEvent> findDispatchable(@Param("limit") int limit);
+
+    /** 监控用：按状态统计未完成的 Outbox 消息数（走 idx_seckill_order_outbox_dispatch 索引）。 */
+    @Select("SELECT status, COUNT(*) AS cnt FROM tb_seckill_order_outbox "
+            + "WHERE status IN ('PENDING', 'SENT', 'MANUAL_REVIEW') GROUP BY status")
+    List<Map<String, Object>> countBacklogByStatus();
+
+    /** 监控用：最早一条待投递（PENDING/SENT）消息已等待的秒数，无积压时返回 NULL。 */
+    @Select("SELECT TIMESTAMPDIFF(SECOND, MIN(created_time), NOW()) FROM tb_seckill_order_outbox "
+            + "WHERE status IN ('PENDING', 'SENT')")
+    Long oldestUnfinishedAgeSeconds();
 
     @Select("SELECT id, event_id AS eventId, order_id AS orderId, voucher_id AS voucherId, "
             + "user_id AS userId, auto_issued AS autoIssued, status, retry_count AS retryCount, "

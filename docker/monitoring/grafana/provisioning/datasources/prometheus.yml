@@ -1,0 +1,10 @@
+# Grafana 启动时自动创建 Prometheus 数据源，无需手动配置。
+apiVersion: 1
+datasources:
+  - name: Prometheus
+    uid: Prometheus            # 面板 JSON 通过这个 uid 引用数据源
+    type: prometheus
+    access: proxy              # 由 Grafana 服务端代为请求 Prometheus
+    url: http://prometheus:9090   # 同一 compose 网络内用服务名访问
+    isDefault: true
+    editable: false

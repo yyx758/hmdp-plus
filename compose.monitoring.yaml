@@ -1,0 +1,83 @@
+# 指标监控（Prometheus + Grafana + exporters），叠加在 compose.yaml 之上使用：
+#   docker compose -f compose.yaml -f compose.monitoring.yaml up -d prometheus grafana mysqld-exporter redis-exporter kafka-exporter
+# Prometheus: http://localhost:9090   Grafana: http://localhost:3000 (admin / admin)
+# 完整说明见 docs/observability.html
+
+services:
+  prometheus:
+    image: docker.1ms.run/prom/prometheus:v2.53.0
+    command:
+      - --config.file=/etc/prometheus/prometheus.yml
+      - --storage.tsdb.retention.time=7d       # 本地只保留 7 天
+      - --web.enable-lifecycle                 # 允许 POST /-/reload 热加载配置
+    volumes:
+      - ./docker/monitoring/prometheus.yml:/etc/prometheus/prometheus.yml:ro
+      - ./docker/monitoring/rules:/etc/prometheus/rules:ro
+      - prometheus-data:/prometheus
+    extra_hosts:
+      - "host.docker.internal:host-gateway"    # 访问在 IDEA 中运行的应用
+    ports:
+      - "9090:9090"
+    restart: unless-stopped
+    networks:
+      default:
+        ipv4_address: 172.30.0.30   # 固定 IP，避开 redis/sentinel 的 .10-.23
+
+  grafana:
+    image: docker.1ms.run/grafana/grafana:11.1.0
+    environment:
+      GF_SECURITY_ADMIN_USER: admin
+      GF_SECURITY_ADMIN_PASSWORD: admin        # 仅限本地学习
+      GF_USERS_DEFAULT_LANGUAGE: zh-Hans
+    volumes:
+      - ./docker/monitoring/grafana/provisioning:/etc/grafana/provisioning:ro
+      - ./docker/monitoring/grafana/dashboards:/etc/grafana/dashboards:ro
+      - grafana-data:/var/lib/grafana
+    ports:
+      - "3000:3000"
+    depends_on:
+      - prometheus
+    restart: unless-stopped
+    networks:
+      default:
+        ipv4_address: 172.30.0.31   # 固定 IP，避开 redis/sentinel 的 .10-.23
+
+  mysqld-exporter:
+    image: docker.1ms.run/prom/mysqld-exporter:v0.15.1
+    command:
+      - --mysqld.address=mysql:3306
+      - --mysqld.username=root
+    environment:
+      MYSQLD_EXPORTER_PASSWORD: "123456"
+    depends_on:
+      mysql:
+        condition: service_healthy
+    restart: unless-stopped
+    networks:
+      default:
+        ipv4_address: 172.30.0.32   # 固定 IP，避开 redis/sentinel 的 .10-.23
+
+  redis-exporter:
+    image: docker.1ms.run/oliver006/redis_exporter:v1.62.0
+    environment:
+      REDIS_PASSWORD: "123456"                 # multi-target 模式下对所有节点生效
+    restart: unless-stopped
+    networks:
+      default:
+        ipv4_address: 172.30.0.33   # 固定 IP，避开 redis/sentinel 的 .10-.23
+
+  kafka-exporter:
+    image: docker.1ms.run/danielqsj/kafka-exporter:v1.7.0
+    command:
+      - --kafka.server=kafka:29092
+    depends_on:
+      kafka:
+        condition: service_healthy
+    restart: unless-stopped
+    networks:
+      default:
+        ipv4_address: 172.30.0.34   # 固定 IP，避开 redis/sentinel 的 .10-.23
+
+volumes:
+  prometheus-data:
+  grafana-data:

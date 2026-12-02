@@ -1,0 +1,46 @@
+global:
+  scrape_interval: 15s            # 每 15 秒抓取一次
+  evaluation_interval: 15s        # 每 15 秒计算一次告警规则
+
+rule_files:
+  - /etc/prometheus/rules/*.yml
+
+scrape_configs:
+  # Prometheus 自身
+  - job_name: prometheus
+    static_configs:
+      - targets: ["localhost:9090"]
+
+  # 应用：Micrometer 通过 actuator 暴露指标
+  - job_name: hm-dianping
+    metrics_path: /actuator/prometheus         # 不是默认的 /metrics，要单独指定
+    static_configs:
+      # 应用在 IDEA 中运行：Prometheus 在容器里，通过 host.docker.internal 访问宿主机
+      - targets: ["host.docker.internal:18081"]
+      # 应用也跑在 compose 中时，改为：- targets: ["app:8081"]
+
+  # MySQL：mysqld-exporter
+  - job_name: mysql
+    static_configs:
+      - targets: ["mysqld-exporter:9104"]
+
+  # Redis：一个 redis_exporter 通过 multi-target 方式采集一主两从三个节点
+  - job_name: redis
+    metrics_path: /scrape
+    static_configs:
+      - targets:
+          - redis://redis-node-1:6379
+          - redis://redis-node-2:6379
+          - redis://redis-node-3:6379
+    relabel_configs:
+      - source_labels: [__address__]
+        target_label: __param_target           # 作为 ?target= 参数传给 exporter
+      - source_labels: [__param_target]
+        target_label: instance                 # instance 标签显示真实的 Redis 节点
+      - target_label: __address__
+        replacement: redis-exporter:9121       # 实际请求发给 exporter
+
+  # Kafka：kafka-exporter（消费积压 lag、分区 offset）
+  - job_name: kafka
+    static_configs:
+      - targets: ["kafka-exporter:9308"]

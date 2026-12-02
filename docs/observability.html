@@ -1,0 +1,773 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>hm-dianping 可观测性接入手册：Prometheus + Grafana + SkyWalking</title>
+<style>
+  :root {
+    --bg: #ffffff; --bg-soft: #f6f8fa; --bg-code: #0f172a; --fg: #1f2328; --fg-soft: #57606a;
+    --border: #d0d7de; --accent: #0969da; --accent-soft: #ddf4ff;
+    --ok: #1a7f37; --ok-soft: #dafbe1; --warn: #9a6700; --warn-soft: #fff8c5; --bad: #cf222e; --bad-soft: #ffebe9;
+    --prom: #e6522c; --graf: #f46800; --sw: #1890ff;
+    --sidebar: 270px;
+  }
+  * { box-sizing: border-box; }
+  html { scroll-behavior: smooth; scroll-padding-top: 16px; }
+  body { margin: 0; font: 15px/1.75 -apple-system, "Segoe UI", "PingFang SC", "Microsoft YaHei", sans-serif; color: var(--fg); background: var(--bg); }
+  nav.toc { position: fixed; top: 0; left: 0; bottom: 0; width: var(--sidebar); overflow-y: auto; padding: 24px 18px; background: var(--bg-soft); border-right: 1px solid var(--border); font-size: 13.5px; }
+  nav.toc .brand { font-weight: 700; font-size: 15px; margin-bottom: 4px; }
+  nav.toc .sub { color: var(--fg-soft); font-size: 12px; margin-bottom: 16px; }
+  nav.toc ol { list-style: none; padding: 0; margin: 0; counter-reset: s; }
+  nav.toc li { margin: 2px 0; }
+  nav.toc a { display: block; padding: 4px 8px; border-radius: 6px; color: var(--fg); text-decoration: none; }
+  nav.toc a:hover, nav.toc a.active { background: var(--accent-soft); color: var(--accent); }
+  nav.toc ol ol a { padding-left: 22px; color: var(--fg-soft); font-size: 12.5px; }
+  main { margin-left: var(--sidebar); max-width: 1040px; padding: 40px 56px 120px; }
+  h1 { font-size: 30px; line-height: 1.3; margin: 0 0 8px; }
+  h2 { font-size: 23px; margin: 56px 0 14px; padding-bottom: 8px; border-bottom: 1px solid var(--border); }
+  h3 { font-size: 18px; margin: 32px 0 10px; }
+  h4 { font-size: 15.5px; margin: 22px 0 8px; }
+  p { margin: 10px 0; }
+  a { color: var(--accent); }
+  .lead { color: var(--fg-soft); font-size: 16px; }
+  .meta { display: flex; flex-wrap: wrap; gap: 8px; margin: 16px 0 8px; }
+  .chip { display: inline-block; padding: 2px 10px; border-radius: 999px; font-size: 12.5px; border: 1px solid var(--border); background: var(--bg-soft); }
+  .chip.prom { border-color: var(--prom); color: var(--prom); }
+  .chip.graf { border-color: var(--graf); color: var(--graf); }
+  .chip.sw { border-color: var(--sw); color: var(--sw); }
+  code { font-family: "JetBrains Mono", Consolas, "Courier New", monospace; font-size: 0.9em; background: var(--bg-soft); border: 1px solid var(--border); border-radius: 4px; padding: 0 4px; }
+  pre { position: relative; margin: 12px 0; background: var(--bg-code); color: #e2e8f0; border-radius: 8px; padding: 14px 16px; overflow-x: auto; font-size: 13px; line-height: 1.6; }
+  pre code { background: none; border: 0; padding: 0; color: inherit; font-size: inherit; }
+  pre .c { color: #7c8ba1; }
+  pre .k { color: #f9a8d4; }
+  pre .s { color: #86efac; }
+  pre[data-lang]::before { content: attr(data-lang); position: absolute; top: 6px; right: 70px; font-size: 11px; color: #64748b; text-transform: uppercase; letter-spacing: .05em; }
+  .copy { position: absolute; top: 6px; right: 8px; font-size: 11.5px; padding: 2px 8px; border-radius: 5px; border: 1px solid #334155; background: #1e293b; color: #cbd5e1; cursor: pointer; }
+  .copy:hover { background: #334155; }
+  table { border-collapse: collapse; width: 100%; margin: 12px 0; font-size: 14px; }
+  th, td { border: 1px solid var(--border); padding: 7px 10px; text-align: left; vertical-align: top; }
+  th { background: var(--bg-soft); font-weight: 600; }
+  td code { white-space: nowrap; }
+  .callout { border-left: 4px solid var(--accent); background: var(--accent-soft); padding: 10px 14px; border-radius: 0 8px 8px 0; margin: 14px 0; }
+  .callout.warn { border-color: var(--warn); background: var(--warn-soft); }
+  .callout.bad { border-color: var(--bad); background: var(--bad-soft); }
+  .callout.ok { border-color: var(--ok); background: var(--ok-soft); }
+  .callout > :first-child { margin-top: 0; } .callout > :last-child { margin-bottom: 0; }
+  .callout b.t { display: block; margin-bottom: 2px; }
+  .grid2 { display: grid; grid-template-columns: 1fr 1fr; gap: 14px; margin: 14px 0; }
+  .card { border: 1px solid var(--border); border-radius: 10px; padding: 14px 16px; background: #fff; }
+  .card h4 { margin-top: 0; }
+  .card.prom { border-top: 4px solid var(--prom); } .card.graf { border-top: 4px solid var(--graf); } .card.sw { border-top: 4px solid var(--sw); }
+  .steps { counter-reset: st; list-style: none; padding: 0; }
+  .steps > li { position: relative; padding-left: 40px; margin: 14px 0; }
+  .steps > li::before { counter-increment: st; content: counter(st); position: absolute; left: 0; top: 2px; width: 26px; height: 26px; border-radius: 50%; background: var(--accent); color: #fff; font-size: 13px; font-weight: 700; display: grid; place-items: center; }
+  .flow { display: flex; flex-wrap: wrap; align-items: center; gap: 6px; margin: 14px 0; }
+  .flow span.n { border: 1px solid var(--border); border-radius: 8px; padding: 6px 12px; background: var(--bg-soft); font-size: 13.5px; }
+  .flow span.a { color: var(--fg-soft); }
+  .status { display: inline-block; min-width: 46px; text-align: center; padding: 0 8px; border-radius: 4px; font-size: 12px; font-weight: 700; }
+  .status.up { background: var(--ok-soft); color: var(--ok); } .status.down { background: var(--bad-soft); color: var(--bad); } .status.na { background: var(--bg-soft); color: var(--fg-soft); }
+  svg text { font-family: -apple-system, "Segoe UI", "PingFang SC", "Microsoft YaHei", sans-serif; }
+  details { border: 1px solid var(--border); border-radius: 8px; padding: 8px 14px; margin: 10px 0; }
+  details summary { cursor: pointer; font-weight: 600; }
+  footer { margin-top: 64px; color: var(--fg-soft); font-size: 13px; border-top: 1px solid var(--border); padding-top: 16px; }
+  @media (max-width: 960px) { nav.toc { display: none; } main { margin-left: 0; padding: 24px; } .grid2 { grid-template-columns: 1fr; } }
+  @media print { nav.toc { display: none; } main { margin-left: 0; max-width: none; } .copy { display: none; } pre { white-space: pre-wrap; } }
+</style>
+</head>
+<body>
+
+<nav class="toc" id="toc">
+  <div class="brand">可观测性接入手册</div>
+  <div class="sub">hm-dianping · Prometheus + Grafana + SkyWalking</div>
+  <ol>
+    <li><a href="#overview">1. 总览：三件套各管什么</a></li>
+    <li><a href="#prereq">2. 前置条件</a></li>
+    <li><a href="#files">3. 文件清单</a></li>
+    <li><a href="#quickstart">4. 一键启动</a></li>
+    <li><a href="#prometheus">5. Prometheus</a>
+      <ol>
+        <li><a href="#prom-model">5.1 拉模式与指标类型</a></li>
+        <li><a href="#prom-config">5.2 抓取配置</a></li>
+        <li><a href="#promql">5.3 PromQL 速查</a></li>
+      </ol>
+    </li>
+    <li><a href="#app">6. 应用接入 Micrometer</a></li>
+    <li><a href="#biz">7. 秒杀业务指标</a></li>
+    <li><a href="#exporters">8. MySQL / Redis / Kafka exporter</a></li>
+    <li><a href="#grafana">9. Grafana</a></li>
+    <li><a href="#alerts">10. 告警规则</a></li>
+    <li><a href="#skywalking">11. SkyWalking 链路追踪</a></li>
+    <li><a href="#verify">12. 验证结果</a></li>
+    <li><a href="#troubleshoot">13. 排查实战流程</a></li>
+    <li><a href="#pitfalls">14. 踩坑记录</a></li>
+    <li><a href="#interview">15. 面试怎么讲</a></li>
+  </ol>
+</nav>
+
+<main>
+<h1>hm-dianping 可观测性接入手册</h1>
+<p class="lead">从零搭建 <b>指标监控（Prometheus + Grafana）</b> 与 <b>链路追踪（SkyWalking）</b>，覆盖应用、JVM、MySQL、Redis 一主两从、Kafka 以及秒杀业务指标，并配好告警规则。</p>
+<div class="meta">
+  <span class="chip prom">Prometheus v2.53</span><span class="chip graf">Grafana 11.1</span><span class="chip sw">SkyWalking OAP 9.7 / Agent 9.8</span>
+  <span class="chip">Spring Boot 2.3.12 · JDK 8</span><span class="chip">Micrometer 1.5</span>
+</div>
+
+<!-- ============================================================ -->
+<h2 id="overview">1. 总览：三件套各管什么</h2>
+
+<p>可观测性通常讲"三大支柱"：<b>指标（Metrics）</b>、<b>链路（Traces）</b>、<b>日志（Logs）</b>。它们不是"单体用哪个、分布式用哪个"的关系，而是排查时的前后三步，<b>回答的问题不同</b>：</p>
+
+<table>
+  <tr><th style="width:16%"></th><th>Prometheus + Grafana（指标）</th><th>SkyWalking（链路）</th></tr>
+  <tr><td>数据形态</td><td>数字随时间变化的曲线，<b>聚合后的整体</b></td><td><b>单个请求</b>经过的每一段调用（span）</td></tr>
+  <tr><td>回答的问题</td><td>有没有问题？多严重？从什么时候开始？哪个依赖同时异常？</td><td>这一个请求具体慢在哪一段？哪个服务、哪条 SQL？</td></tr>
+  <tr><td>覆盖范围</td><td>应用、JVM、MySQL、Redis、Kafka、机器、业务数据，几乎一切</td><td>装了 agent 的应用，以及应用发出的调用</td></tr>
+  <tr><td>典型例子</td><td>"商详接口 P99 = 2s，Redis 命中率从 98% 跌到 60%"</td><td>"traceId=abc：MySQL <code>SELECT ... shop_recommend</code> 花了 1.6s"</td></tr>
+  <tr><td>成本</td><td>很低，只存数字</td><td>较高，每个请求一堆 span，通常需要采样</td></tr>
+</table>
+
+<div class="callout"><b class="t">排查时的配合方式</b>
+<div class="flow">
+  <span class="n">Prometheus 告警<br><small>ApiP99High</small></span><span class="a">→</span>
+  <span class="n">Grafana 看大盘<br><small>哪个依赖同时异常</small></span><span class="a">→</span>
+  <span class="n">SkyWalking 看链路<br><small>慢在哪个 span</small></span><span class="a">→</span>
+  <span class="n">日志按 TID 搜索<br><small>具体报错和参数</small></span>
+</div></div>
+
+<h3>整体架构</h3>
+<svg viewBox="0 0 960 430" width="100%" role="img" aria-label="可观测性架构图">
+  <defs>
+    <marker id="ar" markerWidth="9" markerHeight="9" refX="8" refY="4.5" orient="auto"><path d="M0,0 L9,4.5 L0,9 z" fill="#57606a"/></marker>
+  </defs>
+  <!-- data sources -->
+  <rect x="20" y="20" width="250" height="390" rx="12" fill="#f6f8fa" stroke="#d0d7de"/>
+  <text x="145" y="46" text-anchor="middle" font-size="14" font-weight="700">被观测对象</text>
+  <rect x="40" y="62" width="210" height="96" rx="8" fill="#fff" stroke="#0969da"/>
+  <text x="145" y="84" text-anchor="middle" font-size="13" font-weight="700">hm-dianping 应用</text>
+  <text x="145" y="104" text-anchor="middle" font-size="11.5" fill="#57606a">/actuator/prometheus（Micrometer）</text>
+  <text x="145" y="122" text-anchor="middle" font-size="11.5" fill="#57606a">-javaagent:skywalking-agent.jar</text>
+  <text x="145" y="140" text-anchor="middle" font-size="11.5" fill="#57606a">日志带 [TID:xxx]</text>
+  <rect x="40" y="176" width="210" height="46" rx="8" fill="#fff" stroke="#d0d7de"/>
+  <text x="145" y="204" text-anchor="middle" font-size="12.5">MySQL → mysqld-exporter :9104</text>
+  <rect x="40" y="236" width="210" height="46" rx="8" fill="#fff" stroke="#d0d7de"/>
+  <text x="145" y="257" text-anchor="middle" font-size="12.5">Redis ×3 → redis_exporter :9121</text>
+  <text x="145" y="273" text-anchor="middle" font-size="11" fill="#57606a">multi-target</text>
+  <rect x="40" y="296" width="210" height="46" rx="8" fill="#fff" stroke="#d0d7de"/>
+  <text x="145" y="324" text-anchor="middle" font-size="12.5">Kafka → kafka-exporter :9308</text>
+  <text x="145" y="378" text-anchor="middle" font-size="11.5" fill="#57606a">exporter：把中间件状态</text>
+  <text x="145" y="394" text-anchor="middle" font-size="11.5" fill="#57606a">翻译成 Prometheus 格式</text>
+  <!-- prometheus -->
+  <rect x="380" y="62" width="230" height="160" rx="12" fill="#fff4ef" stroke="#e6522c"/>
+  <text x="495" y="90" text-anchor="middle" font-size="15" font-weight="700" fill="#e6522c">Prometheus :9090</text>
+  <text x="495" y="114" text-anchor="middle" font-size="12">每 15s 主动拉取（Pull）</text>
+  <text x="495" y="134" text-anchor="middle" font-size="12">时序数据库（保留 7 天）</text>
+  <text x="495" y="154" text-anchor="middle" font-size="12">PromQL 查询</text>
+  <text x="495" y="174" text-anchor="middle" font-size="12">告警规则 rules/*.yml</text>
+  <text x="495" y="200" text-anchor="middle" font-size="11" fill="#57606a">/targets  /alerts  /graph</text>
+  <!-- grafana -->
+  <rect x="700" y="62" width="240" height="160" rx="12" fill="#fff6ec" stroke="#f46800"/>
+  <text x="820" y="90" text-anchor="middle" font-size="15" font-weight="700" fill="#f46800">Grafana :3000</text>
+  <text x="820" y="114" text-anchor="middle" font-size="12">数据源自动配置</text>
+  <text x="820" y="134" text-anchor="middle" font-size="12">hm-dianping 总览</text>
+  <text x="820" y="154" text-anchor="middle" font-size="12">JVM / MySQL / Redis / Kafka</text>
+  <text x="820" y="174" text-anchor="middle" font-size="12">社区面板（自动加载）</text>
+  <!-- skywalking -->
+  <rect x="380" y="270" width="230" height="140" rx="12" fill="#eef7ff" stroke="#1890ff"/>
+  <text x="495" y="298" text-anchor="middle" font-size="15" font-weight="700" fill="#1890ff">SkyWalking OAP</text>
+  <text x="495" y="320" text-anchor="middle" font-size="12">:11800 接收 agent 上报（gRPC）</text>
+  <text x="495" y="340" text-anchor="middle" font-size="12">:12800 供 UI 查询</text>
+  <text x="495" y="360" text-anchor="middle" font-size="12">拼装调用链 + 聚合指标</text>
+  <text x="495" y="380" text-anchor="middle" font-size="11" fill="#57606a">存储：H2（内存，学习用）</text>
+  <rect x="700" y="290" width="240" height="100" rx="12" fill="#eef7ff" stroke="#1890ff"/>
+  <text x="820" y="320" text-anchor="middle" font-size="15" font-weight="700" fill="#1890ff">SkyWalking UI :8080</text>
+  <text x="820" y="344" text-anchor="middle" font-size="12">服务 / 拓扑 / 调用链瀑布图</text>
+  <text x="820" y="364" text-anchor="middle" font-size="12">按 TID 搜索链路</text>
+  <!-- arrows -->
+  <path d="M380,110 L250,110" stroke="#e6522c" stroke-width="1.6" fill="none" marker-end="url(#ar)"/>
+  <path d="M380,140 C320,140 320,199 250,199" stroke="#e6522c" stroke-width="1.6" fill="none" marker-end="url(#ar)"/>
+  <path d="M380,160 C330,160 330,259 250,259" stroke="#e6522c" stroke-width="1.6" fill="none" marker-end="url(#ar)"/>
+  <path d="M380,180 C340,180 340,319 250,319" stroke="#e6522c" stroke-width="1.6" fill="none" marker-end="url(#ar)"/>
+  <text x="315" y="100" text-anchor="middle" font-size="11" fill="#e6522c">pull</text>
+  <path d="M250,140 C320,150 320,330 380,330" stroke="#1890ff" stroke-width="1.6" fill="none" marker-end="url(#ar)" stroke-dasharray="5 3"/>
+  <text x="300" y="370" font-size="11" fill="#1890ff">agent push</text>
+  <path d="M700,142 L610,142" stroke="#f46800" stroke-width="1.6" fill="none" marker-end="url(#ar)"/>
+  <text x="655" y="134" text-anchor="middle" font-size="11" fill="#f46800">PromQL</text>
+  <path d="M700,340 L610,340" stroke="#1890ff" stroke-width="1.6" fill="none" marker-end="url(#ar)"/>
+  <text x="655" y="332" text-anchor="middle" font-size="11" fill="#1890ff">GraphQL</text>
+</svg>
+
+<div class="callout"><b class="t">两种数据流方向不同，面试常问</b>
+Prometheus 是 <b>拉（Pull）</b>：应用只在一个 HTTP 端点暴露"当前值"，由 Prometheus 定时来抓；目标挂了，Prometheus 立刻就知道（<code>up == 0</code>）。SkyWalking agent 是 <b>推（Push）</b>：每个请求结束后由 agent 异步上报 span 给 OAP。</div>
+
+<h3>端口一览</h3>
+<table>
+  <tr><th>组件</th><th>地址</th><th>用途</th></tr>
+  <tr><td>应用</td><td><code>http://localhost:18081/actuator/prometheus</code></td><td>Micrometer 指标端点</td></tr>
+  <tr><td>Prometheus</td><td><code>http://localhost:9090</code></td><td><code>/targets</code> 抓取状态、<code>/graph</code> 执行 PromQL、<code>/alerts</code> 告警</td></tr>
+  <tr><td>Grafana</td><td><code>http://localhost:3000</code></td><td>账号 <code>admin</code> / <code>admin</code>（仅本地）</td></tr>
+  <tr><td>SkyWalking UI</td><td><code>http://localhost:8080</code></td><td>服务、拓扑、调用链</td></tr>
+  <tr><td>SkyWalking OAP</td><td><code>11800</code>（gRPC）/ <code>12800</code>（HTTP）</td><td>agent 上报 / UI 查询</td></tr>
+  <tr><td>exporters</td><td>仅容器网络内：<code>mysqld-exporter:9104</code>、<code>redis-exporter:9121</code>、<code>kafka-exporter:9308</code></td><td>不映射到宿主机，只给 Prometheus 抓</td></tr>
+</table>
+
+<!-- ============================================================ -->
+<h2 id="prereq">2. 前置条件</h2>
+<table>
+  <tr><th>条件</th><th>说明</th></tr>
+  <tr><td>Docker Desktop 已运行</td><td><code>docker info --format '{{.ServerVersion}}'</code> 能输出版本号</td></tr>
+  <tr><td>项目 JDK = 8</td><td>项目里的旧版 Lombok 与 JDK 21 不兼容，用 21 编译会报 <code>JCTree$JCImport does not have member field 'qualid'</code></td></tr>
+  <tr><td>IDEA 已重新加载 Maven</td><td>改了 <code>pom.xml</code> 后必须 <b>Ctrl+Shift+O</b>（Load Maven Changes），否则新依赖不在运行时 classpath 中（见 <a href="#pitfalls">踩坑记录</a>）</td></tr>
+  <tr><td>SkyWalking agent 已下载</td><td>项目根目录 <code>skywalking-agent/</code>（已 gitignore），下载与校验方式见 <a href="#skywalking">第 11 节</a></td></tr>
+</table>
+
+<!-- ============================================================ -->
+<h2 id="files">3. 文件清单</h2>
+<pre data-lang="tree"><code>hm-dianping/
+├─ compose.yaml                        <span class="c"># 原有：MySQL / Redis 一主两从三哨兵 / Kafka / app</span>
+├─ compose.monitoring.yaml             <span class="c"># 新增：Prometheus、Grafana、3 个 exporter</span>
+├─ compose.skywalking.yaml             <span class="c"># 新增：SkyWalking OAP + UI，并给 compose 中的 app 挂 agent</span>
+├─ docker/monitoring/
+│  ├─ prometheus.yml                   <span class="c"># 抓取配置</span>
+│  ├─ rules/hm-dianping.yml            <span class="c"># 告警规则</span>
+│  └─ grafana/
+│     ├─ provisioning/datasources/prometheus.yml   <span class="c"># 自动创建数据源（uid=Prometheus）</span>
+│     ├─ provisioning/dashboards/dashboards.yml    <span class="c"># 自动加载面板</span>
+│     └─ dashboards/
+│        ├─ hm-dianping-overview.json  <span class="c"># 项目总览（自制）</span>
+│        ├─ jvm-micrometer.json        <span class="c"># 社区 4701</span>
+│        ├─ mysql-overview.json        <span class="c"># 社区 7362</span>
+│        ├─ redis.json                 <span class="c"># 社区 763</span>
+│        └─ kafka-exporter.json        <span class="c"># 社区 7589</span>
+├─ skywalking-agent/                   <span class="c"># Java agent 9.8.0（gitignore，需本地准备）</span>
+│  ├─ plugins/apm-trace-ignore-plugin-9.8.0.jar   <span class="c"># 从 optional-plugins/ 复制过来</span>
+│  └─ config/apm-trace-ignore-plugin.config        <span class="c"># 忽略 GET:/actuator/**</span>
+├─ .run/HmDianPingApplication (SkyWalking).run.xml <span class="c"># IDEA 运行配置（带 -javaagent）</span>
+├─ pom.xml                             <span class="c"># + actuator、micrometer-registry-prometheus、apm-toolkit-logback</span>
+└─ src/main/
+   ├─ resources/application.yaml       <span class="c"># + management.* 配置</span>
+   ├─ resources/logback-spring.xml     <span class="c"># 日志输出 [TID:xxx]</span>
+   └─ java/com/hmdp/
+      ├─ config/MvcConfig.java         <span class="c"># 登录拦截器放行 /actuator/**</span>
+      ├─ metrics/SeckillMetrics.java   <span class="c"># 秒杀结果计数器</span>
+      ├─ metrics/OutboxBacklogMetrics.java <span class="c"># Outbox 积压 Gauge</span>
+      └─ mapper/SeckillOrderOutboxMapper.java <span class="c"># + 两条监控用 SQL</span></code></pre>
+
+<!-- ============================================================ -->
+<h2 id="quickstart">4. 一键启动</h2>
+<p>三个 compose 文件叠加使用。为了不用每次都写一长串 <code>-f</code>，可以在项目根目录的 <code>.env</code>（已 gitignore）里写：</p>
+<pre data-lang=".env"><code>COMPOSE_FILE=compose.yaml;compose.monitoring.yaml;compose.skywalking.yaml</code></pre>
+<p class="callout warn" style="display:block">Windows 用分号 <code>;</code> 分隔，Linux / macOS 用冒号 <code>:</code>。配好后 <code>docker compose ps</code> 等命令都会自动带上三个文件，也不会再出现 orphan 警告。</p>
+
+<h3>方式 A：应用在 IDEA 中运行（推荐，日常开发）</h3>
+<pre data-lang="powershell"><code><span class="c"># 1. 依赖 + 监控 + 链路（不启动 compose 里的 app）</span>
+docker compose -f compose.yaml -f compose.monitoring.yaml -f compose.skywalking.yaml up -d `
+  mysql redis-node-1 kafka `
+  prometheus grafana mysqld-exporter redis-exporter kafka-exporter `
+  oap ui
+
+<span class="c"># 2. IDEA 选择运行配置 "HmDianPingApplication (SkyWalking)" 启动</span>
+<span class="c">#    Prometheus 通过 host.docker.internal:18081 抓取它</span></code></pre>
+
+<h3>方式 B：全部在 Docker 中运行</h3>
+<pre data-lang="powershell"><code>docker compose -f compose.yaml -f compose.monitoring.yaml -f compose.skywalking.yaml up -d --build</code></pre>
+<p>此时需把 <code>prometheus.yml</code> 中 hm-dianping 的抓取目标改为 <code>app:8081</code>，然后热加载：</p>
+<pre data-lang="powershell"><code>curl -X POST http://localhost:9090/-/reload</code></pre>
+<div class="callout warn"><b class="t">两种方式二选一</b>两边都会占用宿主机 18081 端口，不要同时运行。</div>
+
+<h3>停止</h3>
+<pre data-lang="powershell"><code><span class="c"># 只停监控和链路，保留业务依赖</span>
+docker compose -f compose.yaml -f compose.monitoring.yaml -f compose.skywalking.yaml stop `
+  prometheus grafana mysqld-exporter redis-exporter kafka-exporter oap ui</code></pre>
+<div class="callout bad"><b class="t">不要随手加 <code>--remove-orphans</code></b>如果某次命令只带了 <code>compose.yaml</code>，Compose 会把 Prometheus 等容器当成"孤儿"并提示用 <code>--remove-orphans</code> 清理，照做就会把监控容器删掉。</div>
+
+<!-- ============================================================ -->
+<h2 id="prometheus">5. Prometheus</h2>
+
+<h3 id="prom-model">5.1 拉模式与指标类型</h3>
+<p>任何被监控的目标都只需要暴露一个 HTTP 端点，返回纯文本，每行格式为：</p>
+<pre data-lang="text"><code><span class="c"># TYPE http_server_requests_seconds histogram</span>
+指标名{标签="值", ...}  数值
+http_server_requests_seconds_count{uri="/shop/{id}",method="GET",status="200",outcome="SUCCESS"} 128</code></pre>
+<p><b>同一个指标名，标签组合不同就是不同的时间序列。</b>标签值必须是有限的枚举（如 <code>uri="/shop/{id}"</code> 用路径模板而不是具体 id），否则序列数爆炸，这就是"高基数"问题。</p>
+
+<table>
+  <tr><th>类型</th><th>特点</th><th>本项目中的例子</th><th>怎么查</th></tr>
+  <tr><td><b>Counter</b></td><td>只增不减，进程重启归零；名字以 <code>_total</code> 结尾</td><td><code>seckill_attempts_total</code>、<code>http_server_requests_seconds_count</code></td><td>必须配合 <code>rate()</code> 求每秒增长率</td></tr>
+  <tr><td><b>Gauge</b></td><td>可增可减的瞬时值</td><td><code>seckill_outbox_backlog</code>、<code>jvm_memory_used_bytes</code>、<code>hikaricp_connections_pending</code></td><td>直接看值，或 <code>max</code> / <code>avg</code></td></tr>
+  <tr><td><b>Histogram</b></td><td>按耗时分桶计数（<code>_bucket{le="0.1"}</code> 表示 ≤0.1s 的次数），外加 <code>_sum</code>、<code>_count</code></td><td><code>http_server_requests_seconds_bucket</code></td><td><code>histogram_quantile()</code> 算 P99</td></tr>
+</table>
+
+<div class="callout"><b class="t">为什么看 QPS 必须用 <code>rate()</code></b>
+<code>_total</code> 是从进程启动开始的累计值，大小取决于进程跑了多久，跑了 10 天的实例和刚重启的实例没法比较；我们关心的是"现在每秒多少"，即增长速度。另外进程重启时计数器归零，<code>rate()</code> 能识别这种"突然变小"并自动修正，不会算出负的 QPS。<br>
+<b>窗口选择</b>：至少取抓取间隔的 4 倍（15s → 至少 <code>[1m]</code>）。窗口越长曲线越平滑、但对突发越迟钝。实测中，在浏览器多打开一次 <code>/metrics</code>，<code>rate(...[1m])</code> 曲线就会出现一个宽约 1 分钟的小突起——那次请求在之后 1 分钟内都落在窗口里。</div>
+
+<h3 id="prom-config">5.2 抓取配置</h3>
+<p><code>docker/monitoring/prometheus.yml</code>：</p>
+<pre data-lang="yaml"><code>global:
+  scrape_interval: 15s
+  evaluation_interval: 15s
+rule_files:
+  - /etc/prometheus/rules/*.yml
+
+scrape_configs:
+  - job_name: prometheus
+    static_configs: [{ targets: ["localhost:9090"] }]
+
+  - job_name: hm-dianping
+    metrics_path: /actuator/prometheus          <span class="c"># 不是默认的 /metrics</span>
+    static_configs:
+      - targets: ["host.docker.internal:18081"] <span class="c"># 容器里的 localhost 是容器自己</span>
+
+  - job_name: mysql
+    static_configs: [{ targets: ["mysqld-exporter:9104"] }]
+
+  - job_name: redis                              <span class="c"># 一个 exporter 采三个节点</span>
+    metrics_path: /scrape
+    static_configs:
+      - targets: [redis://redis-node-1:6379, redis://redis-node-2:6379, redis://redis-node-3:6379]
+    relabel_configs:
+      - { source_labels: [__address__], target_label: __param_target }
+      - { source_labels: [__param_target], target_label: instance }
+      - { target_label: __address__, replacement: redis-exporter:9121 }
+
+  - job_name: kafka
+    static_configs: [{ targets: ["kafka-exporter:9308"] }]</code></pre>
+
+<details><summary>Redis 的 relabel 在做什么？</summary>
+<p>redis_exporter 支持 multi-target：请求 <code>http://redis-exporter:9121/scrape?target=redis://redis-node-2:6379</code> 时，它临时连接 node-2 并返回其指标。三条 relabel 规则的作用依次是：</p>
+<ol>
+  <li>把配置里写的目标地址（<code>redis://redis-node-1:6379</code>）放进 URL 参数 <code>?target=</code>；</li>
+  <li>把它同时设为 <code>instance</code> 标签，面板上就能按真实节点区分主从；</li>
+  <li>把实际请求地址改成 exporter 本身。</li>
+</ol>
+<p>好处是 1 个 exporter 容器就能采集一主两从，哨兵切换后主节点变了也照样能采到。</p>
+</details>
+
+<p>Prometheus 启动参数里开启了 <code>--web.enable-lifecycle</code>，修改配置或规则后无需重启容器：</p>
+<pre data-lang="powershell"><code>curl -X POST http://localhost:9090/-/reload</code></pre>
+
+<h3 id="promql">5.3 PromQL 速查</h3>
+<p>在 <code>http://localhost:9090/graph</code> 输入执行，<b>Table</b> 看当前值，<b>Graph</b> 看曲线。</p>
+<table>
+  <tr><th style="width:24%">想看什么</th><th>PromQL</th></tr>
+  <tr><td>目标是否存活</td><td><code>up</code>（1=抓取成功，0=失败；<code>count(up == 0)</code> 数挂了几个）</td></tr>
+  <tr><td>每个接口 QPS</td><td><code>sum by (uri) (rate(http_server_requests_seconds_count{application="hm-dianping"}[1m]))</code></td></tr>
+  <tr><td>每个接口平均耗时</td><td><code>sum by (uri) (rate(http_server_requests_seconds_sum[5m])) / sum by (uri) (rate(http_server_requests_seconds_count[5m]))</code></td></tr>
+  <tr><td>每个接口 P99</td><td><code>histogram_quantile(0.99, sum by (le, uri) (rate(http_server_requests_seconds_bucket{application="hm-dianping"}[5m])))</code></td></tr>
+  <tr><td>5xx 错误率</td><td><code>sum(rate(http_server_requests_seconds_count{status=~"5.."}[1m])) / sum(rate(http_server_requests_seconds_count[1m]))</code></td></tr>
+  <tr><td>秒杀结果分布</td><td><code>sum by (result) (rate(seckill_attempts_total[1m]))</code></td></tr>
+  <tr><td>Outbox 积压</td><td><code>max by (status) (seckill_outbox_backlog)</code>、<code>max(seckill_outbox_oldest_age_seconds)</code></td></tr>
+  <tr><td>连接池排队</td><td><code>hikaricp_connections_pending</code>（&gt;0 说明连接不够用）</td></tr>
+  <tr><td>Redis 命中率</td><td><code>rate(redis_keyspace_hits_total[1m]) / (rate(redis_keyspace_hits_total[1m]) + rate(redis_keyspace_misses_total[1m]))</code></td></tr>
+  <tr><td>Redis 主从角色</td><td><code>redis_instance_info</code>（看 <code>role</code> 标签）、<code>redis_connected_slaves</code></td></tr>
+  <tr><td>Kafka 消费积压</td><td><code>sum by (consumergroup, topic) (clamp_min(kafka_consumergroup_lag, 0))</code></td></tr>
+  <tr><td>MySQL QPS / 慢查询</td><td><code>rate(mysql_global_status_queries[1m])</code>、<code>rate(mysql_global_status_slow_queries[1m])</code></td></tr>
+  <tr><td>GC 停顿占比</td><td><code>sum(rate(jvm_gc_pause_seconds_sum[1m]))</code></td></tr>
+</table>
+
+<!-- ============================================================ -->
+<h2 id="app">6. 应用接入 Micrometer</h2>
+<p>Micrometer 之于指标，相当于 SLF4J 之于日志：代码只面向 Micrometer API，具体输出成 Prometheus 还是别的格式由 registry 决定。</p>
+
+<ol class="steps">
+<li><b>pom.xml 加依赖</b>（版本由 Spring Boot 2.3 管理）
+<pre data-lang="xml"><code>&lt;dependency&gt;
+    &lt;groupId&gt;org.springframework.boot&lt;/groupId&gt;
+    &lt;artifactId&gt;spring-boot-starter-actuator&lt;/artifactId&gt;
+&lt;/dependency&gt;
+&lt;dependency&gt;
+    &lt;groupId&gt;io.micrometer&lt;/groupId&gt;
+    &lt;artifactId&gt;micrometer-registry-prometheus&lt;/artifactId&gt;
+&lt;/dependency&gt;</code></pre>
+改完后在 IDEA 中 <b>Ctrl+Shift+O</b> 重新加载 Maven。</li>
+
+<li><b>application.yaml</b>
+<pre data-lang="yaml"><code>management:
+  endpoints:
+    web:
+      exposure:
+        include: health,prometheus     <span class="c"># 只暴露这两个，绝不要用 *</span>
+  metrics:
+    tags:
+      application: hm-dianping         <span class="c"># 所有指标统一带应用名</span>
+    distribution:
+      percentiles-histogram:
+        http.server.requests: true     <span class="c"># 输出 _bucket，才能算 P99</span></code></pre></li>
+
+<li><b>登录拦截器放行 <code>/actuator/**</code></b>（<code>MvcConfig.java</code>），否则 Prometheus 抓取会得到 401：
+<pre data-lang="java"><code>registry.addInterceptor(new LoginInterceptor())
+        .excludePathPatterns(
+                <span class="c">// ...原有白名单</span>
+                <span class="s">"/user/login"</span>,
+                <span class="s">"/actuator/**"</span>        <span class="c">// 监控端点，供 Prometheus 抓取</span>
+        ).order(1);</code></pre></li>
+
+<li><b>验证</b>：浏览器打开 <code>http://localhost:18081/actuator/prometheus</code>，能看到指标文本；Prometheus <code>/targets</code> 中 <code>hm-dianping</code> 为 <span class="status up">UP</span>。</li>
+</ol>
+
+<div class="callout warn"><b class="t">actuator 的安全边界</b>
+<code>exposure.include</code> 只开了 <code>health</code>、<code>prometheus</code>。如果开了 <code>*</code>，<code>/actuator/env</code> 会泄露配置（含密码），<code>/actuator/heapdump</code> 能下载整个堆内存。生产环境通常再用 <code>management.server.port</code> 把监控端点放到<b>独立端口</b>，只对内网 Prometheus 开放，不经 Nginx 暴露公网。</div>
+
+<h3>开箱即得的指标</h3>
+<table>
+  <tr><th>类别</th><th>指标前缀</th><th>用途</th></tr>
+  <tr><td>HTTP 接口</td><td><code>http_server_requests_seconds_*</code></td><td>QPS、耗时分布、按 <code>status</code> / <code>exception</code> 区分错误</td></tr>
+  <tr><td>JVM 内存</td><td><code>jvm_memory_used_bytes</code>、<code>jvm_memory_max_bytes</code></td><td>堆 / 非堆各区使用量</td></tr>
+  <tr><td>GC</td><td><code>jvm_gc_pause_seconds_*</code></td><td>GC 次数与停顿时间</td></tr>
+  <tr><td>线程</td><td><code>jvm_threads_*</code></td><td>活跃、守护、各状态线程数</td></tr>
+  <tr><td>数据库连接池</td><td><code>hikaricp_connections_*</code></td><td>active / idle / pending / 获取连接耗时</td></tr>
+  <tr><td>Tomcat</td><td><code>tomcat_threads_*</code></td><td>工作线程是否打满</td></tr>
+  <tr><td>Kafka 客户端</td><td><code>kafka_consumer_*</code>、<code>kafka_producer_*</code></td><td>生产 / 消费速率、请求延迟</td></tr>
+  <tr><td>系统</td><td><code>process_cpu_usage</code>、<code>system_cpu_usage</code></td><td>进程与机器 CPU</td></tr>
+</table>
+
+<!-- ============================================================ -->
+<h2 id="biz">7. 秒杀业务指标</h2>
+<p>技术指标只能说明"系统忙不忙"，业务指标才能回答"秒杀进行得怎么样"。本项目新增两类：</p>
+
+<table>
+  <tr><th>指标</th><th>类型</th><th>标签</th><th>含义</th></tr>
+  <tr><td><code>seckill_attempts_total</code></td><td>Counter</td><td><code>result</code></td><td>每次抢购的结果，取值与 <code>seckill.lua</code> 返回码一一对应</td></tr>
+  <tr><td><code>seckill_outbox_backlog</code></td><td>Gauge</td><td><code>status</code> = PENDING / SENT / MANUAL_REVIEW</td><td>各状态未完成的订单消息数</td></tr>
+  <tr><td><code>seckill_outbox_oldest_age_seconds</code></td><td>Gauge</td><td>—</td><td>最早一条 PENDING / SENT 消息已等待的秒数</td></tr>
+</table>
+
+<h4><code>result</code> 标签取值</h4>
+<table>
+  <tr><th>Lua 返回码</th><th>result</th><th>说明</th></tr>
+  <tr><td>0</td><td><code>accepted</code></td><td>资格已锁定，订单处理中</td></tr>
+  <tr><td>1</td><td><code>sold_out</code></td><td>库存不足</td></tr>
+  <tr><td>2</td><td><code>duplicate</code></td><td>重复下单（一人一单）</td></tr>
+  <tr><td>3 / 4 / 5 / 6</td><td><code>not_found</code> / <code>not_started</code> / <code>ended</code> / <code>unavailable</code></td><td>活动不存在 / 未开始 / 已结束 / 已下架（Java 侧前置校验命中时记同样的值）</td></tr>
+  <tr><td>7</td><td><code>token_invalid</code></td><td>资格令牌无效或过期</td></tr>
+  <tr><td>8</td><td><code>recovering</code></td><td>秒杀数据恢复中</td></tr>
+  <tr><td>异常 / null</td><td><code>unconfirmed</code></td><td>Redis 执行结果无法确认（连接中断等）</td></tr>
+</table>
+
+<h4>实现要点</h4>
+<pre data-lang="java"><code><span class="c">// SeckillMetrics：标签值是有限枚举，Counter 按 result 缓存复用</span>
+public void record(String result) {
+    counters.computeIfAbsent(result, r -&gt; Counter.builder(<span class="s">"seckill.attempts"</span>)
+            .tag(<span class="s">"result"</span>, r).register(registry)).increment();
+}
+
+<span class="c">// VoucherOrderServiceImpl#seckillVoucher：Lua 返回后立即记录</span>
+seckillMetrics.recordLuaCode(code);</code></pre>
+
+<pre data-lang="java"><code><span class="c">// OutboxBacklogMetrics：定时刷新到内存，抓取时只读内存值</span>
+@Scheduled(fixedDelayString = <span class="s">"${hmdp.metrics.outbox-refresh-ms:15000}"</span>)
+public void refresh() {
+    <span class="c">// SELECT status, COUNT(*) ... WHERE status IN ('PENDING','SENT','MANUAL_REVIEW') GROUP BY status</span>
+    <span class="c">// 走 idx_seckill_order_outbox_dispatch (status, next_retry_time, id) 索引</span>
+}</code></pre>
+
+<div class="callout"><b class="t">两个设计取舍</b>
+<ol style="margin:4px 0 0">
+  <li><b>为什么不在 Gauge 回调里直接查库？</b>Gauge 的值是在 Prometheus 抓取时计算的，直接查库意味着"抓取频率 = 查库频率"，多一个 Prometheus 或多一次手动访问都会打到数据库。改为定时任务刷新、抓取只读内存，数据库压力可控，查询失败时也保留上一次的值。</li>
+  <li><b>多实例时用 <code>max</code> 而不是 <code>sum</code></b>：Outbox 是全局的一张表，每个实例上报的值相同，<code>sum</code> 会放大 N 倍。而 <code>seckill_attempts_total</code> 是每个实例各自处理的请求数，应该 <code>sum</code>。</li>
+</ol></div>
+
+<p>单元测试 <code>VoucherOrderSeckillTimeTest#recordsLuaRejectionAndUnconfirmedResultsAsMetrics</code> 用 <code>SimpleMeterRegistry</code> 断言售罄、重复下单、Redis 断连三种结果都被正确计数。</p>
+
+<!-- ============================================================ -->
+<h2 id="exporters">8. MySQL / Redis / Kafka exporter</h2>
+<p>中间件本身不说 Prometheus 的"语言"，exporter 的作用就是连上中间件、读取它的状态，再翻译成 Prometheus 格式。三个 exporter 都只在容器网络内暴露端口。</p>
+
+<pre data-lang="yaml"><code><span class="c"># compose.monitoring.yaml（节选）</span>
+mysqld-exporter:
+  image: docker.1ms.run/prom/mysqld-exporter:v0.15.1
+  command: [--mysqld.address=mysql:3306, --mysqld.username=root]
+  environment: { MYSQLD_EXPORTER_PASSWORD: "123456" }
+
+redis-exporter:
+  image: docker.1ms.run/oliver006/redis_exporter:v1.62.0
+  environment: { REDIS_PASSWORD: "123456" }      <span class="c"># multi-target 下对所有节点生效</span>
+
+kafka-exporter:
+  image: docker.1ms.run/danielqsj/kafka-exporter:v1.7.0
+  command: [--kafka.server=kafka:29092]          <span class="c"># 容器内用 PLAINTEXT 监听器</span></code></pre>
+
+<table>
+  <tr><th>exporter</th><th>最有用的指标</th><th>对应的排查场景</th></tr>
+  <tr><td>mysqld-exporter</td><td><code>mysql_global_status_queries</code>、<code>..._slow_queries</code>、<code>..._threads_connected</code>、<code>..._threads_running</code>、<code>mysql_global_status_innodb_row_lock_waits</code></td><td>缓存失效后 DB QPS 暴涨；慢查询增多；连接数打满；锁等待</td></tr>
+  <tr><td>redis_exporter</td><td><code>redis_keyspace_hits_total</code> / <code>misses_total</code>、<code>redis_memory_used_bytes</code>、<code>redis_connected_clients</code>、<code>redis_instance_info{role}</code>、<code>redis_slowlog_length</code></td><td>命中率骤降；内存逼近上限；主从切换；慢命令</td></tr>
+  <tr><td>kafka-exporter</td><td><code>kafka_consumergroup_lag</code>、<code>kafka_topic_partition_current_offset</code></td><td>消费跟不上、积压</td></tr>
+</table>
+
+<div class="callout warn"><b class="t">生产环境注意</b>示例里 mysqld-exporter 用的是 root，仅限本地。生产应建专用账号，只授予 <code>PROCESS, REPLICATION CLIENT, SELECT</code>。</div>
+
+<div class="callout bad"><b class="t">新容器必须指定固定 IP</b>
+<code>compose.yaml</code> 给 Redis 节点和哨兵写死了 <code>172.30.0.10～.12</code>、<code>.21～.23</code>。新加的容器如果不指定 IP，Docker 会从同一网段自动分配，实测 <code>kafka-exporter</code> 恰好分到了 <code>.12</code>，导致 <code>redis-node-3</code> 启动报 <code>Address already in use</code>。因此所有监控容器都固定在 <code>.30</code> 之后：Prometheus <code>.30</code>、Grafana <code>.31</code>、三个 exporter <code>.32～.34</code>、SkyWalking OAP <code>.40</code> / UI <code>.41</code>。
+<br>更彻底的做法是在网络配置里加 <code>ip_range: 172.30.0.128/25</code>，让动态分配只在后半段进行（需要重建网络）。</div>
+
+<div class="callout"><b class="t">实测发现 1：Redis "命中率"不等于缓存命中率</b>
+验证时主节点命中率只有约 <b>10%</b>，<code>RedisHitRateLow</code> 告警进入 firing。查 <code>INFO commandstats</code>，<code>ZRANGE</code> 调用了 33.8 万次，远超其他命令：秒杀订单 Handoff 中转任务在<b>持续轮询空的 ZSet</b>，每次都计为一次 miss。SkyWalking 里排第一的后台链路也正是 <code>Lettuce/ZRANGE</code>，两个工具相互印证。
+<br>结论：<code>redis_keyspace_hits/misses</code> 统计的是 Redis 上所有读操作，是"全局命中率"。要衡量商户缓存的效果，应在应用里埋业务级的缓存命中计数器（例如按缓存名区分的 hit / miss Counter）。告警阈值也要按实际基线调整。</div>
+
+<div class="callout"><b class="t">实测发现 2：Kafka lag 出现负数</b>
+<code>kafka_consumergroup_lag</code> 在多个分区上为 <code>-1</code>：消费组已提交的 offset 大于分区当前最大 offset，通常是 topic 数据被清空或重建过，但 <code>__consumer_offsets</code> 中仍保留旧位点（本环境经历过多次非正常关机）。面板和告警统一用 <code>clamp_min(kafka_consumergroup_lag, 0)</code> 把负值截为 0。</div>
+
+<!-- ============================================================ -->
+<h2 id="grafana">9. Grafana</h2>
+<p>Grafana 本身不存数据，只负责画图。通过 <b>provisioning</b>，容器启动时自动创建数据源、自动加载面板，删掉容器重建也不用重新手动配置。</p>
+
+<pre data-lang="yaml"><code><span class="c"># provisioning/datasources/prometheus.yml</span>
+datasources:
+  - name: Prometheus
+    uid: Prometheus              <span class="c"># 面板 JSON 通过 uid 引用</span>
+    type: prometheus
+    url: http://prometheus:9090  <span class="c"># 同一 compose 网络，用服务名</span>
+    isDefault: true
+
+<span class="c"># provisioning/dashboards/dashboards.yml</span>
+providers:
+  - name: hm-dianping
+    folder: hm-dianping
+    options: { path: /etc/grafana/dashboards }</code></pre>
+
+<h3>已加载的面板（Dashboards → hm-dianping 文件夹）</h3>
+<table>
+  <tr><th>面板</th><th>来源</th><th>内容</th></tr>
+  <tr><td><b>hm-dianping 总览</b></td><td>本项目自制</td><td>接口 QPS / P99 / 5xx；秒杀结果、Outbox 积压与等待时长；Hikari、Redis 命中率、Kafka lag、MySQL QPS 与连接；堆内存、GC、各目标 up</td></tr>
+  <tr><td>JVM (Micrometer)</td><td>grafana.com 4701</td><td>JVM 全景，顶部选 <code>application = hm-dianping</code></td></tr>
+  <tr><td>MySQL Overview</td><td>grafana.com 7362</td><td>MySQL 连接、QPS、InnoDB、锁</td></tr>
+  <tr><td>Redis Dashboard</td><td>grafana.com 763</td><td>按节点查看命中率、内存、命令</td></tr>
+  <tr><td>Kafka Exporter Overview</td><td>grafana.com 7589</td><td>topic 消息速率、消费组 lag</td></tr>
+</table>
+
+<details><summary>社区面板 JSON 是怎么处理的</summary>
+<p>grafana.com 下载的 JSON 里数据源写的是 <code>${DS_PROMETHEUS}</code> 这类占位符，手动 Import 时界面会让你选数据源；但走 provisioning 自动加载时没人替换，面板会显示 "datasource not found"。处理方式是下载后把占位符统一替换成我们数据源的 uid <code>Prometheus</code>：</p>
+<pre data-lang="bash"><code>curl -sL -o jvm-micrometer.json https://grafana.com/api/dashboards/4701/revisions/latest/download
+sed -i 's/\${DS_PROMETHEUS}/Prometheus/g' jvm-micrometer.json</code></pre>
+</details>
+
+<div class="callout"><b class="t">在界面上改了面板怎么保存？</b>provisioning 的面板以文件为准（<code>allowUiUpdates: true</code> 允许临时修改，但重启后被文件覆盖）。改满意后在面板右上角 <b>Share → Export → Save to file</b>，覆盖 <code>docker/monitoring/grafana/dashboards/</code> 下对应 JSON 并提交。</div>
+
+<!-- ============================================================ -->
+<h2 id="alerts">10. 告警规则</h2>
+<p>规则文件 <code>docker/monitoring/rules/hm-dianping.yml</code>，在 <code>http://localhost:9090/alerts</code> 查看。告警状态流转：</p>
+<div class="flow"><span class="n">inactive<br><small>条件不满足</small></span><span class="a">→</span><span class="n">pending<br><small>条件满足，计时 for</small></span><span class="a">→</span><span class="n">firing<br><small>持续满足 for 时长</small></span></div>
+<p><code>for</code> 的作用是过滤偶发抖动：比如 P99 偶尔一个点超过 1s 不告警，持续 3 分钟才告警。</p>
+
+<table>
+  <tr><th>告警</th><th>条件</th><th>for</th><th>级别</th></tr>
+  <tr><td><code>TargetDown</code></td><td><code>up == 0</code></td><td>1m</td><td>critical</td></tr>
+  <tr><td><code>ApiP99High</code></td><td>某接口 P99 &gt; 1s</td><td>3m</td><td>warning</td></tr>
+  <tr><td><code>Api5xxRateHigh</code></td><td>5xx 占比 &gt; 5%</td><td>3m</td><td>critical</td></tr>
+  <tr><td><code>HikariPoolExhausted</code></td><td>有线程在等数据库连接</td><td>2m</td><td>warning</td></tr>
+  <tr><td><code>SeckillOutboxBacklog</code></td><td>Outbox 最早消息等待 &gt; 60s</td><td>2m</td><td>warning</td></tr>
+  <tr><td><code>SeckillOutboxManualReview</code></td><td>出现进入人工核对的订单</td><td>1m</td><td>warning</td></tr>
+  <tr><td><code>SeckillUnconfirmedResults</code></td><td>出现结果未确认的抢购</td><td>1m</td><td>critical</td></tr>
+  <tr><td><code>RedisHitRateLow</code></td><td>命中率 &lt; 80%</td><td>5m</td><td>warning</td></tr>
+  <tr><td><code>KafkaConsumerLagHigh</code></td><td>消费组积压 &gt; 1000</td><td>5m</td><td>warning</td></tr>
+</table>
+
+<div class="callout"><b class="t">想推送到钉钉 / 邮件？</b>Prometheus 只负责"判断是否触发"，通知由 <b>Alertmanager</b> 负责（分组、去重、静默、路由到不同接收人）。扩展方式：compose 增加 <code>prom/alertmanager</code>，在 <code>prometheus.yml</code> 加 <code>alerting.alertmanagers</code> 指向它，再配置 webhook 接收器。本地学习阶段在 <code>/alerts</code> 页面观察即可。</div>
+
+<!-- ============================================================ -->
+<h2 id="skywalking">11. SkyWalking 链路追踪</h2>
+
+<h3>原理：agent 是"探针"，不是 AI Agent</h3>
+<p><code>skywalking-agent.jar</code> 基于 JDK 的 <code>java.lang.instrument</code> 机制，通过 <code>-javaagent</code> 先于应用加载，在<b>类加载时改写字节码</b>（ByteBuddy），给 Spring MVC、JDBC、Lettuce、Redisson、Kafka 等框架的关键方法织入"开始计时 → 调用 → 记录耗时 / 异常 → 异步上报"的代码。业务代码一行不改。</p>
+<p>跨服务时，调用方插件把 trace 上下文塞进 HTTP 头 <code>sw8</code> / Dubbo 附加参数 / MQ 消息头，被调用方插件取出后沿用同一个 traceId，所以多个服务能拼成一张瀑布图。</p>
+
+<h3>接入步骤</h3>
+<ol class="steps">
+<li><b>下载 agent 并校验</b>（官方归档站国内较慢，用清华镜像下载、Apache 官方校验和比对）
+<pre data-lang="bash"><code>curl -LO https://mirrors.tuna.tsinghua.edu.cn/apache/skywalking/java-agent/9.8.0/apache-skywalking-java-agent-9.8.0.tgz
+curl -LO https://dlcdn.apache.org/skywalking/java-agent/9.8.0/apache-skywalking-java-agent-9.8.0.tgz.sha512
+sha512sum apache-skywalking-java-agent-9.8.0.tgz   <span class="c"># 与 .sha512 文件内容比对</span>
+tar -xzf apache-skywalking-java-agent-9.8.0.tgz    <span class="c"># 得到 skywalking-agent/，放到项目根目录</span></code></pre></li>
+
+<li><b>启动 OAP + UI</b>
+<pre data-lang="powershell"><code>docker compose -f compose.yaml -f compose.skywalking.yaml up -d oap ui</code></pre>
+OAP 首次启动约 1 分钟；存储用 H2（内存），重启后数据清空，仅适合学习。</li>
+
+<li><b>应用挂上 agent</b>：IDEA 中选择运行配置 <b>HmDianPingApplication (SkyWalking)</b>，它已包含：
+<pre data-lang="text"><code>-javaagent:$PROJECT_DIR$/skywalking-agent/skywalking-agent.jar
+-Dskywalking.agent.service_name=hm-dianping
+-Dskywalking.collector.backend_service=127.0.0.1:11800</code></pre>
+如果应用在 compose 中运行，<code>compose.skywalking.yaml</code> 通过 <code>JAVA_TOOL_OPTIONS</code> 注入同样的参数（地址为 <code>oap:11800</code>），无需改 Dockerfile。</li>
+
+<li><b>忽略 Prometheus 的抓取请求</b>：Prometheus 每 15 秒访问一次 <code>/actuator/prometheus</code>，每次都会生成一条链路，把慢链路列表挤满。启用 trace-ignore 插件：
+<pre data-lang="powershell"><code>Copy-Item skywalking-agent\optional-plugins\apm-trace-ignore-plugin-9.8.0.jar skywalking-agent\plugins\
+Set-Content skywalking-agent\config\apm-trace-ignore-plugin.config 'trace.ignore_path=${SW_AGENT_TRACE_IGNORE_PATH:GET:/actuator/**}'</code></pre>
+运行配置和 <code>compose.skywalking.yaml</code> 已带 <code>-Dskywalking.trace.ignore_path=GET:/actuator/**</code>。两个坑：
+<ul>
+  <li>9.x 的端点名带 HTTP 方法前缀（<code>GET:/actuator/prometheus</code>），写成 <code>/actuator/**</code> <b>匹配不上</b>；</li>
+  <li><code>config/</code> 下缺少插件配置文件时，插件初始化报 <code>Fail to load ignore config file</code>，规则不生效。</li>
+</ul>
+实测：重启后最后一条 actuator 链路停在重启之前，<code>/shop/{id}</code> 链路照常产生。</li>
+
+<li><b>日志带 traceId</b>：<code>apm-toolkit-logback-1.x</code> + <code>logback-spring.xml</code> 中的 <code>%tid</code>，每行日志输出 <code>[TID:xxxx]</code>。启动阶段不在任何请求内，显示 <code>[TID:N/A]</code> 属正常。</li>
+
+<li><b>查看</b>：调用几次接口后打开 <code>http://localhost:8080</code>
+  <ul>
+    <li><b>General Service → Services → hm-dianping</b>：接口维度 QPS、响应时间、成功率</li>
+    <li><b>Topology</b>：hm-dianping → MySQL / Redis / Kafka 的调用关系，连线上标出 RT</li>
+    <li><b>Trace</b>：按耗时筛选慢请求，点开即为瀑布图；也可以粘贴日志里的 TID 搜索</li>
+  </ul></li>
+</ol>
+
+<h3>怎么读瀑布图</h3>
+<ul>
+  <li>左侧树状结构：缩进表示调用关系；右侧横条：长度 = 耗时，起点 = 开始时间。<b>哪条最长、从哪一层开始变长，就往哪一层钻。</b></li>
+  <li><b>对比两端耗时</b>：同一次 RPC 会出现调用方（client）和被调用方（server）两个 span。client 1000ms、server 950ms → 对方本身慢；client 1000ms、server 50ms → 时间耗在网络、对方线程池排队、或我方连接池等待 / GC。</li>
+  <li>Redis、MySQL 没有服务端 span，要用中间件自己的指标对照：client span 显示 Redis 500ms，但 <code>SLOWLOG</code> 为空、Grafana 上 Redis 命令耗时正常 → 问题在客户端侧（连接池耗尽等）。</li>
+  <li><b>大段空白</b>：各 span 加起来远小于总耗时 → 时间花在业务代码本身（默认不追踪业务方法）、GC 或锁竞争；可加 <code>@Trace</code> 注解或用 Arthas <code>trace</code>。</li>
+</ul>
+
+<div class="callout warn"><b class="t">已知限制</b>
+<ul style="margin:4px 0 0">
+  <li>项目的 Caffeine 是 2.x（由 Spring Boot 2.3 管理），SkyWalking 的 Caffeine 插件只支持 3.x，本地缓存在链路中不可见。</li>
+  <li>自建线程池中的异步任务默认断链，需要 <code>RunnableWrapper</code> / <code>CallableWrapper</code> 包装。</li>
+  <li>链路上每个服务都要挂 agent，否则链路断开。</li>
+</ul></div>
+
+<!-- ============================================================ -->
+<h2 id="verify">12. 验证结果</h2>
+<p>以下为 2026-12-02 在本机实际跑通后的结果。环境：Docker Desktop 4.73 / Engine 29.4.3，应用以 JDK 8 挂 agent 运行在宿主机 18081 端口。</p>
+
+<h3>Prometheus 抓取目标：7 / 7 UP</h3>
+<table>
+  <tr><th>job</th><th>instance</th><th>状态</th></tr>
+  <tr><td>prometheus</td><td><code>localhost:9090</code></td><td><span class="status up">UP</span></td></tr>
+  <tr><td>hm-dianping</td><td><code>host.docker.internal:18081</code></td><td><span class="status up">UP</span></td></tr>
+  <tr><td>mysql</td><td><code>mysqld-exporter:9104</code></td><td><span class="status up">UP</span></td></tr>
+  <tr><td>redis</td><td><code>redis://redis-node-1:6379</code>（master）</td><td><span class="status up">UP</span></td></tr>
+  <tr><td>redis</td><td><code>redis://redis-node-2:6379</code>（slave）</td><td><span class="status up">UP</span></td></tr>
+  <tr><td>redis</td><td><code>redis://redis-node-3:6379</code>（slave）</td><td><span class="status up">UP</span></td></tr>
+  <tr><td>kafka</td><td><code>kafka-exporter:9308</code></td><td><span class="status up">UP</span></td></tr>
+</table>
+
+<h3>关键指标抽样</h3>
+<table>
+  <tr><th>查询</th><th>结果</th></tr>
+  <tr><td><code>/shop-type/list</code> QPS</td><td>≈ 0.53 req/s（脚本制造的流量）</td></tr>
+  <tr><td><code>/shop/{id}</code> P99</td><td>≈ 12 ms</td></tr>
+  <tr><td><code>seckill_attempts_total</code></td><td><code>result="ended"</code> = 2（用本地测试账号请求已结束的秒杀券，前置校验拒绝，不产生订单；第 3 次被项目限流拦截）</td></tr>
+  <tr><td><code>seckill_outbox_backlog</code></td><td>PENDING / SENT / MANUAL_REVIEW 均为 0</td></tr>
+  <tr><td><code>redis_instance_info</code></td><td>node-1 = master，node-2 / node-3 = slave，与一主两从一致</td></tr>
+  <tr><td>Redis 全局命中率</td><td>master ≈ 10.6%（原因见第 8 节"实测发现 1"）</td></tr>
+  <tr><td>MySQL 连接数</td><td>9</td></tr>
+  <tr><td>JVM 堆使用</td><td>≈ 480 MB</td></tr>
+</table>
+
+<h3>告警规则：4 组 9 条全部加载</h3>
+<p>验证时 <code>RedisHitRateLow</code> 由 pending 进入 <b>firing</b>，顺着它查到了 Handoff 轮询空 ZSet 的问题，是一次完整的"告警 → 指标 → 链路 → 根因"演练。其余 8 条为 inactive。</p>
+
+<h3>Grafana</h3>
+<ul>
+  <li>数据源 <code>Prometheus</code>（<code>http://prometheus:9090</code>）健康检查 <b>OK</b></li>
+  <li>文件夹 <code>hm-dianping</code> 下自动加载 5 个面板：hm-dianping 总览、JVM (Micrometer)、MySQL Overview、Redis Dashboard、Kafka Exporter Overview</li>
+  <li>"hm-dianping 总览" 15 个图表逐一通过 Grafana 查询接口验证：<b>15 / 15 有数据</b>。5xx 错误率在没有 5xx 时原本为空，已改为 <code>... or vector(0)</code> 显示 0</li>
+</ul>
+
+<h3>SkyWalking</h3>
+<ul>
+  <li>OAP 健康，服务 <code>hm-dianping</code> 已注册，UI <code>http://localhost:8080</code> 可访问</li>
+  <li>链路示例 <code>GET:/shop/{id}</code>（8 ms，7 个 span）：SpringMVC 入口 → Redisson/LOCK → Redisson/BATCH_EXECUTE → Lettuce/GET（peer <code>127.0.0.1:6380</code>）→ Redisson/HEXISTS</li>
+  <li>链路示例 <code>GET:/shop/of/type</code>（25 ms，5 个 span）：HikariCP/getConnection → 两次 <code>Mysql/JDBC/PreparedStatement/execute</code>（peer <code>127.0.0.1:3308</code>）→ HikariCP/close</li>
+  <li>后台任务链路（<code>SpringScheduled/...OutboxRelay.relayPending</code>、<code>Lettuce/ZRANGE</code>）同样被采集</li>
+  <li>trace-ignore 生效：重启后不再产生 <code>GET:/actuator/prometheus</code> 链路</li>
+</ul>
+
+<h3>单元测试</h3>
+<p><code>mvn test</code>（JDK 8）：<b>181 个测试全部通过</b>，其中 <code>VoucherOrderSeckillTimeTest</code> 新增了秒杀结果指标的断言。</p>
+
+<!-- ============================================================ -->
+<h2 id="troubleshoot">13. 排查实战流程</h2>
+<p>以"周五晚 8 点商详接口 P99 从 80ms 涨到 2s、错误率 5%"为例：</p>
+<ol class="steps">
+<li><b>响应与沟通</b>：群里回复"我在处理"，影响核心链路就升级。</li>
+<li><b>确认范围（Grafana 总览，2～3 分钟）</b>：哪个接口？所有实例还是单个实例（单实例 → 先摘流量）？QPS 是否上涨（→ 限流 / 扩容）？开始时间是否对得上发布（→ 回滚）？哪条依赖曲线同时变坏？</li>
+<li><b>定位慢在哪（SkyWalking）</b>：挑几条慢请求看瀑布图，找最长的 span，对比两端耗时。</li>
+<li><b>确认根因（中间件指标 + 日志）</b>：例如 Redis 命中率 98% → 60%、MySQL QPS 暴涨、<code>hikaricp_connections_pending &gt; 0</code>、链路显示新 SQL 1.6s → 新发布的模块缓存 key 设计有问题导致大量回源。按 TID 查日志确认参数。</li>
+<li><b>止血手段要和原因对应</b>：发布引起 → 回滚；单机故障 → 摘除；流量突增 → 限流扩容；下游慢 → 降级熔断；缓存失效 → 预热 / 加本地缓存。</li>
+<li><b>复盘</b>：保留 jstack、GC 日志、监控截图、慢请求 traceId，写时间线、影响、根因、改进项。</li>
+</ol>
+
+<h3>自己练习：制造故障再找出来</h3>
+<table>
+  <tr><th>制造故障</th><th>Grafana 上的现象</th><th>SkyWalking 上的现象</th></tr>
+  <tr><td>清空 Redis 后压测商户查询</td><td>Redis 命中率骤降、MySQL QPS 暴涨、接口 P99 上升</td><td>Lettuce span 后紧跟 MySQL span</td></tr>
+  <tr><td>删掉商户表某个索引</td><td>MySQL 慢查询增多、Hikari active 升高</td><td>对应 SQL span 明显变长</td></tr>
+  <tr><td>Service 方法里 <code>Thread.sleep(500)</code></td><td>该接口 P99 ≈ 500ms+</td><td>瀑布图出现 500ms 空白</td></tr>
+  <tr><td>停掉 Kafka 后秒杀下单</td><td><code>up{job="kafka"} = 0</code>、Outbox 积压与等待时长上涨，触发 <code>SeckillOutboxBacklog</code></td><td>Kafka producer span 报错</td></tr>
+  <tr><td>JMeter 压到售罄</td><td><code>seckill_attempts_total{result="sold_out"}</code> 占比陡增</td><td>—</td></tr>
+</table>
+
+<!-- ============================================================ -->
+<h2 id="pitfalls">14. 踩坑记录</h2>
+<p>以下都是本次搭建中真实遇到的问题，报错信息本身就是最好的线索：</p>
+
+<table>
+  <tr><th style="width:26%">现象</th><th style="width:34%">原因</th><th>处理</th></tr>
+  <tr><td>Target <span class="status down">DOWN</span>：<code>connection refused</code></td><td>地址可达，但端口上<b>没有程序在监听</b>——应用没启动 / 启动失败</td><td>先看应用为什么没起来（本次是 Redis 起不来导致应用启动失败）</td></tr>
+  <tr><td>Redis 容器一直 <code>Restarting</code>：<code>Bad file format reading the append only file</code></td><td>AOF 末尾写了一半（<code>appendfsync everysec</code> + Docker / 电脑被直接关闭）</td><td>先备份再修复：<br><code>docker compose run --rm --no-deps --entrypoint sh redis-node-1 -c "cp /data/appendonly.aof /data/appendonly.aof.bak &amp;&amp; echo y | redis-check-aof --fix /data/appendonly.aof"</code><br>本次截掉了 2602 字节</td></tr>
+  <tr><td>Target <span class="status down">DOWN</span>：<code>HTTP status 401</code>，加了白名单仍然 401</td><td>改了 pom 但 <b>IDEA 没重新加载 Maven</b>，运行时没有 actuator → 请求 404 → Spring 转发 <code>/error</code> → <code>/error</code> 不在白名单 → 登录拦截器返回 401。<b>真正的 404 被包装成了 401</b></td><td>IDEA 中 Ctrl+Shift+O 重新加载 Maven 后重启。可考虑把 <code>/error</code> 加入白名单，让 404 显示为真实的 404</td></tr>
+  <tr><td><code>Found orphan containers ([...prometheus-1])</code></td><td>这次命令只带了 <code>compose.yaml</code>，Compose 不认识定义在其他文件里的容器</td><td>忽略即可，<b>不要</b>加 <code>--remove-orphans</code>；或用 <code>.env</code> 的 <code>COMPOSE_FILE</code> 固定带上所有文件</td></tr>
+  <tr><td>容器里访问 <code>localhost:18081</code> 失败</td><td>容器里的 <code>localhost</code> 是容器自己</td><td>访问宿主机用 <code>host.docker.internal</code>；访问同网络其他容器用服务名</td></tr>
+  <tr><td>Maven 编译报 <code>JCTree$JCImport ... qualid</code></td><td>旧版 Lombok 不兼容 JDK 21</td><td>项目 JDK 设为 8</td></tr>
+  <tr><td>Grafana 面板 "datasource not found"</td><td>社区面板 JSON 中的 <code>${DS_PROMETHEUS}</code> 占位符未被替换</td><td>替换为数据源 uid（见第 9 节）</td></tr>
+  <tr><td><code>restart 0/1 ... Restarting</code></td><td>只是进度输出，不是失败</td><td>以 <code>/targets</code> 是否加载新配置为准</td></tr>
+  <tr><td><code>redis-node-3</code> 启动失败：<code>failed to set up container networking: Address already in use</code></td><td>新加的 kafka-exporter 没指定 IP，被自动分配到了 redis-node-3 写死的 <code>172.30.0.12</code></td><td>给所有新容器指定 <code>.30</code> 之后的固定 IP（见第 8 节）</td></tr>
+  <tr><td>SkyWalking 慢链路列表全是 <code>GET:/actuator/prometheus</code></td><td>Prometheus 每 15 秒抓取一次，每次都生成链路</td><td>启用 trace-ignore 插件，规则写 <code>GET:/actuator/**</code>（见第 11 节）</td></tr>
+  <tr><td>Docker Desktop 启动报 <code>initializing Inference manager / Secrets Engine: listening on unix://...: remove ...: The file cannot be accessed by the system</code></td><td>Docker Desktop 未正常退出（直接关机等），残留的 AF_UNIX socket 文件无法删除</td><td>点 <b>Quit</b>（<b>不要</b>点 Reset to factory defaults，会清空所有镜像和数据卷），在<b>系统 PowerShell</b> 中把 <code>%LOCALAPPDATA%\Docker\run</code> 和 <code>%LOCALAPPDATA%\docker-secrets-engine</code> 重命名备份，再启动 Docker。预防：关机前先在托盘 Quit Docker Desktop</td></tr>
+</table>
+
+<h3>从报错判断问题在哪一层</h3>
+<table>
+  <tr><th>抓取报错</th><th>含义</th><th>常见原因</th></tr>
+  <tr><td><code>connection refused</code></td><td>能到达机器，端口无人监听</td><td>应用没启动、端口写错</td></tr>
+  <tr><td><code>context deadline exceeded</code></td><td>请求发出但超时无响应</td><td>防火墙、网络不通、应用卡死</td></tr>
+  <tr><td><code>HTTP status 404</code></td><td>应用在跑，路径不对</td><td><code>metrics_path</code> 写错、端点没暴露</td></tr>
+  <tr><td><code>HTTP status 401/403</code></td><td>需要认证</td><td>被拦截器 / Spring Security 拦截</td></tr>
+  <tr><td><code>no such host</code></td><td>DNS 解析失败</td><td>主机名或服务名写错、不在同一网络</td></tr>
+</table>
+
+<!-- ============================================================ -->
+<h2 id="interview">15. 面试怎么讲</h2>
+<div class="grid2">
+  <div class="card prom"><h4>"你们的监控是怎么做的？"</h4>
+  <p>应用通过 Micrometer 暴露 JVM、接口、连接池和业务指标，MySQL、Redis、Kafka 用对应的 exporter 采集，Prometheus 每 15 秒拉取并按规则告警，Grafana 做大盘。业务上我加了秒杀结果计数和 Outbox 积压指标，积压时长超过 60 秒就告警。</p></div>
+  <div class="card sw"><h4>"线上接口变慢怎么排查？"</h4>
+  <p>先看大盘确认范围：哪个接口、哪些实例、从什么时候开始、哪条依赖同时异常，选对应的止血手段。再到 SkyWalking 找慢请求看瀑布图，对比调用方和被调用方的耗时，判断是下游慢还是网络或排队；最后结合中间件慢日志，按 traceId 查日志确认根因。</p></div>
+  <div class="card graf"><h4>"Prometheus 是推还是拉？有什么好处？"</h4>
+  <p>拉模式。目标只暴露当前值，由 Prometheus 定时抓取；目标挂了 <code>up</code> 立刻变 0，天然具备存活检测；监控端掌握抓取节奏，不会被突发上报压垮。短生命周期任务可用 Pushgateway 补充。</p></div>
+  <div class="card"><h4>"SkyWalking agent 的原理？"</h4>
+  <p>基于 Java Agent 机制，在类加载时用字节码增强给框架方法织入埋点，记录每段调用的耗时和异常并异步上报；跨服务时把 trace 上下文放进 HTTP 头或 RPC 附加参数传递，所以业务代码无侵入。业务方法和自建线程池需要额外处理。</p></div>
+</div>
+
+<footer>
+  hm-dianping 可观测性接入手册 · 生成于 2026-12-01 · 分支 <code>feat/skywalking-tracing</code>
+</footer>
+</main>
+
+<script>
+  // 代码块复制按钮
+  document.querySelectorAll('pre').forEach(pre => {
+    const btn = document.createElement('button');
+    btn.className = 'copy'; btn.textContent = '复制';
+    btn.onclick = () => {
+      navigator.clipboard.writeText(pre.querySelector('code').innerText).then(() => {
+        btn.textContent = '已复制'; setTimeout(() => btn.textContent = '复制', 1200);
+      });
+    };
+    pre.appendChild(btn);
+  });
+  // 目录高亮
+  const links = [...document.querySelectorAll('nav.toc a')];
+  const targets = links.map(a => document.querySelector(a.getAttribute('href'))).filter(Boolean);
+  const io = new IntersectionObserver(entries => {
+    entries.forEach(e => {
+      if (e.isIntersecting) {
+        links.forEach(a => a.classList.toggle('active', a.getAttribute('href') === '#' + e.target.id));
+      }
+    });
+  }, { rootMargin: '0px 0px -75% 0px' });
+  targets.forEach(t => io.observe(t));
+</script>
+</body>
+</html>

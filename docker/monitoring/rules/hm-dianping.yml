@@ -1,0 +1,82 @@
+# 告警规则：在 http://localhost:9090/alerts 查看状态（inactive → pending → firing）。
+# for：条件需要持续满足多久才真正触发，用于过滤偶发抖动。
+groups:
+  - name: availability
+    rules:
+      - alert: TargetDown
+        expr: up == 0
+        for: 1m
+        labels: { severity: critical }
+        annotations:
+          summary: "采集目标 {{ $labels.job }} ({{ $labels.instance }}) 不可达"
+
+  - name: hm-dianping-api
+    rules:
+      - alert: ApiP99High
+        expr: |
+          histogram_quantile(0.99,
+            sum by (le, uri) (rate(http_server_requests_seconds_bucket{application="hm-dianping", uri!~"/actuator.*"}[5m]))
+          ) > 1
+        for: 3m
+        labels: { severity: warning }
+        annotations:
+          summary: "接口 {{ $labels.uri }} P99 耗时超过 1s（当前 {{ $value | humanizeDuration }}）"
+
+      - alert: Api5xxRateHigh
+        expr: |
+          sum(rate(http_server_requests_seconds_count{application="hm-dianping", status=~"5.."}[5m]))
+            / sum(rate(http_server_requests_seconds_count{application="hm-dianping"}[5m])) > 0.05
+        for: 3m
+        labels: { severity: critical }
+        annotations:
+          summary: "5xx 错误率超过 5%（当前 {{ $value | humanizePercentage }}）"
+
+      - alert: HikariPoolExhausted
+        expr: sum(hikaricp_connections_pending{application="hm-dianping"}) > 0
+        for: 2m
+        labels: { severity: warning }
+        annotations:
+          summary: "数据库连接池有线程在排队等待连接，可能存在慢 SQL 或连接泄漏"
+
+  - name: hm-dianping-seckill
+    rules:
+      - alert: SeckillOutboxBacklog
+        expr: max(seckill_outbox_oldest_age_seconds) > 60
+        for: 2m
+        labels: { severity: warning }
+        annotations:
+          summary: "秒杀订单 Outbox 最早一条消息已等待 {{ $value }} 秒，投递或消费跟不上"
+
+      - alert: SeckillOutboxManualReview
+        expr: max(seckill_outbox_backlog{status="MANUAL_REVIEW"}) > 0
+        for: 1m
+        labels: { severity: warning }
+        annotations:
+          summary: "有 {{ $value }} 条秒杀订单进入人工核对"
+
+      - alert: SeckillUnconfirmedResults
+        expr: sum(rate(seckill_attempts_total{result="unconfirmed"}[5m])) > 0
+        for: 1m
+        labels: { severity: critical }
+        annotations:
+          summary: "出现结果未确认的秒杀请求，Redis 可能不稳定"
+
+  - name: middleware
+    rules:
+      # 注意：keyspace_hits/misses 统计的是 Redis 上所有读操作，后台任务轮询空 key（如 Handoff 中转轮询 ZSET）
+      # 也会计入 miss，因此这是"Redis 全局命中率"，不等于业务缓存命中率；阈值需结合实际基线调整。
+      - alert: RedisHitRateLow
+        expr: |
+          sum(rate(redis_keyspace_hits_total[5m]))
+            / (sum(rate(redis_keyspace_hits_total[5m])) + sum(rate(redis_keyspace_misses_total[5m]))) < 0.8
+        for: 5m
+        labels: { severity: warning }
+        annotations:
+          summary: "Redis 命中率低于 80%（当前 {{ $value | humanizePercentage }}）"
+
+      - alert: KafkaConsumerLagHigh
+        expr: sum by (consumergroup, topic) (clamp_min(kafka_consumergroup_lag, 0)) > 1000
+        for: 5m
+        labels: { severity: warning }
+        annotations:
+          summary: "消费组 {{ $labels.consumergroup }} 在 {{ $labels.topic }} 上积压 {{ $value }} 条"
