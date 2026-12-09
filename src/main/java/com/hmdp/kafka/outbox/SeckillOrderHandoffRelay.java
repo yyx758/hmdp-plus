@@ -44,6 +44,7 @@ public class SeckillOrderHandoffRelay implements SmartLifecycle {
     private final StringRedisTemplate redisTemplate;
     private final int batchSize;
     private final long idlePollMillis;
+    private final long maxIdlePollMillis;
     private final long initialFailureBackoffMillis;
     private final long maxFailureBackoffMillis;
     private final long leaseMillis;
@@ -59,6 +60,7 @@ public class SeckillOrderHandoffRelay implements SmartLifecycle {
             StringRedisTemplate redisTemplate,
             @Value("${hmdp.kafka.seckill-order.handoff.batch-size:100}") int batchSize,
             @Value("${hmdp.kafka.seckill-order.handoff.idle-poll-ms:20}") long idlePollMillis,
+            @Value("${hmdp.kafka.seckill-order.handoff.idle-poll-max-ms:1000}") long maxIdlePollMillis,
             @Value("${hmdp.kafka.seckill-order.handoff.failure-backoff-initial-ms:100}")
             long initialFailureBackoffMillis,
             @Value("${hmdp.kafka.seckill-order.handoff.failure-backoff-max-ms:5000}")
@@ -73,6 +75,7 @@ public class SeckillOrderHandoffRelay implements SmartLifecycle {
         this.redisTemplate = redisTemplate;
         this.batchSize = Math.max(1, batchSize);
         this.idlePollMillis = Math.max(1L, idlePollMillis);
+        this.maxIdlePollMillis = Math.max(this.idlePollMillis, maxIdlePollMillis);
         this.initialFailureBackoffMillis = Math.max(1L, initialFailureBackoffMillis);
         this.maxFailureBackoffMillis = Math.max(
                 this.initialFailureBackoffMillis, maxFailureBackoffMillis);
@@ -96,9 +99,11 @@ public class SeckillOrderHandoffRelay implements SmartLifecycle {
         List<Long> voucherIds = Collections.emptyList();
         long refreshAt = 0L;
         long failureBackoff = initialFailureBackoffMillis;
+        long idleSleep = idlePollMillis;
         while (running) {
             try {
                 if (!acquireOrRenewLease()) {
+                    idleSleep = idlePollMillis;
                     sleep(idlePollMillis);
                     continue;
                 }
@@ -109,8 +114,13 @@ public class SeckillOrderHandoffRelay implements SmartLifecycle {
                 }
                 boolean handled = relayOneRound(voucherIds);
                 failureBackoff = initialFailureBackoffMillis;
-                if (!handled) {
-                    sleep(idlePollMillis);
+                if (handled) {
+                    // 有数据：立即进入下一轮，并把空闲间隔重置为最短，保证高峰期吞吐。
+                    idleSleep = idlePollMillis;
+                } else {
+                    // 连续空轮询：间隔逐次翻倍（20ms → … → 1s），避免空闲期按高峰节奏空转 Redis。
+                    sleep(idleSleep);
+                    idleSleep = nextIdleSleep(idleSleep);
                 }
             } catch (RuntimeException e) {
                 log.error("Seckill handoff relay failed; batch remains in Redis", e);
@@ -121,6 +131,10 @@ public class SeckillOrderHandoffRelay implements SmartLifecycle {
         redisTemplate.execute(
                 UNLOCK_SCRIPT, Collections.singletonList(SECKILL_ORDER_HANDOFF_RELAY_LEASE_KEY),
                 owner);
+    }
+
+    long nextIdleSleep(long current) {
+        return Math.min(maxIdlePollMillis, current * 2L);
     }
 
     boolean relayOneRound(List<Long> voucherIds) {

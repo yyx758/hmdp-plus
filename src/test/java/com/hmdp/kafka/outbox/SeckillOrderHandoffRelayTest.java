@@ -24,7 +24,29 @@ class SeckillOrderHandoffRelayTest {
         batchWriter = Mockito.mock(SeckillOrderOutboxBatchWriter.class);
         relay = new SeckillOrderHandoffRelay(
                 Mockito.mock(ISeckillVoucherService.class), handoffService, batchWriter,
-                Mockito.mock(StringRedisTemplate.class), 100, 20, 100, 5000, 15, 60);
+                Mockito.mock(StringRedisTemplate.class), 100, 20, 1000, 100, 5000, 15, 60);
+    }
+
+    @Test
+    void idleSleepDoublesUpToConfiguredMaximum() {
+        long sleep = 20;
+        java.util.List<Long> sequence = new java.util.ArrayList<>();
+        for (int i = 0; i < 8; i++) {
+            sequence.add(sleep);
+            sleep = relay.nextIdleSleep(sleep);
+        }
+        org.junit.jupiter.api.Assertions.assertEquals(
+                Arrays.asList(20L, 40L, 80L, 160L, 320L, 640L, 1000L, 1000L), sequence);
+    }
+
+    @Test
+    void emptyRoundReportsNothingHandledSoLoopBacksOff() {
+        Mockito.when(handoffService.findFirst(Mockito.anyLong(), Mockito.anyInt()))
+                .thenReturn(Collections.emptySet());
+
+        org.junit.jupiter.api.Assertions.assertFalse(
+                relay.relayOneRound(Arrays.asList(2L, 3L)));
+        Mockito.verifyNoInteractions(batchWriter);
     }
 
     @Test

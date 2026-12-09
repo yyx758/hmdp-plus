@@ -118,6 +118,8 @@ hmdp:
       handoff:
         batch-size: ${HMDP_SECKILL_ORDER_HANDOFF_BATCH_SIZE:100}
         idle-poll-ms: ${HMDP_SECKILL_ORDER_HANDOFF_IDLE_POLL_MS:20}
+        # 连续空轮询时间隔逐次翻倍，最长到该值；有数据时立即恢复为 idle-poll-ms
+        idle-poll-max-ms: ${HMDP_SECKILL_ORDER_HANDOFF_IDLE_POLL_MAX_MS:1000}
         failure-backoff-initial-ms: ${HMDP_SECKILL_ORDER_HANDOFF_FAILURE_BACKOFF_INITIAL_MS:100}
         failure-backoff-max-ms: ${HMDP_SECKILL_ORDER_HANDOFF_FAILURE_BACKOFF_MAX_MS:5000}
         relay-lease-seconds: ${HMDP_SECKILL_ORDER_HANDOFF_RELAY_LEASE_SECONDS:15}
