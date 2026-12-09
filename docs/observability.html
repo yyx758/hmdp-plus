@@ -70,6 +70,12 @@
   svg text { font-family: -apple-system, "Segoe UI", "PingFang SC", "Microsoft YaHei", sans-serif; }
   details { border: 1px solid var(--border); border-radius: 8px; padding: 8px 14px; margin: 10px 0; }
   details summary { cursor: pointer; font-weight: 600; }
+  figure.shot { margin: 16px 0 22px; border: 1px solid var(--border); border-radius: 10px; overflow: hidden; background: var(--bg-soft); }
+  figure.shot img { display: block; width: 100%; height: auto; cursor: zoom-in; }
+  figure.shot figcaption { padding: 8px 14px; font-size: 13px; color: var(--fg-soft); border-top: 1px solid var(--border); background: #fff; }
+  figure.shot figcaption b { color: var(--fg); }
+  .lightbox { position: fixed; inset: 0; background: rgba(0,0,0,.85); display: none; align-items: center; justify-content: center; z-index: 99; cursor: zoom-out; padding: 24px; }
+  .lightbox.on { display: flex; } .lightbox img { max-width: 100%; max-height: 100%; }
   footer { margin-top: 64px; color: var(--fg-soft); font-size: 13px; border-top: 1px solid var(--border); padding-top: 16px; }
   @media (max-width: 960px) { nav.toc { display: none; } main { margin-left: 0; padding: 24px; } .grid2 { grid-template-columns: 1fr; } }
   @media print { nav.toc { display: none; } main { margin-left: 0; max-width: none; } .copy { display: none; } pre { white-space: pre-wrap; } }
@@ -99,9 +105,18 @@
     <li><a href="#alerts">10. 告警规则</a></li>
     <li><a href="#skywalking">11. SkyWalking 链路追踪</a></li>
     <li><a href="#verify">12. 验证结果</a></li>
-    <li><a href="#troubleshoot">13. 排查实战流程</a></li>
-    <li><a href="#pitfalls">14. 踩坑记录</a></li>
-    <li><a href="#interview">15. 面试怎么讲</a></li>
+    <li><a href="#daily">13. 日常使用（图解）</a>
+      <ol>
+        <li><a href="#daily-routine">13.1 日常巡检路线</a></li>
+        <li><a href="#daily-prom">13.2 Prometheus</a></li>
+        <li><a href="#daily-graf">13.3 Grafana</a></li>
+        <li><a href="#daily-sw">13.4 SkyWalking</a></li>
+        <li><a href="#daily-case">13.5 实战：Redis 命中率告警</a></li>
+      </ol>
+    </li>
+    <li><a href="#troubleshoot">14. 排查实战流程</a></li>
+    <li><a href="#pitfalls">15. 踩坑记录</a></li>
+    <li><a href="#interview">16. 面试怎么讲</a></li>
   </ol>
 </nav>
 
@@ -677,7 +692,113 @@ Set-Content skywalking-agent\config\apm-trace-ignore-plugin.config 'trace.ignore
 <p><code>mvn test</code>（JDK 8）：<b>181 个测试全部通过</b>，其中 <code>VoucherOrderSeckillTimeTest</code> 新增了秒杀结果指标的断言。</p>
 
 <!-- ============================================================ -->
-<h2 id="troubleshoot">13. 排查实战流程</h2>
+<h2 id="daily">13. 日常使用（图解）</h2>
+<p>前面讲的是"怎么搭"，这一节讲"搭好以后每天怎么用"。截图均来自本机实际运行的环境（应用在 IDEA 中以 SkyWalking 配置启动，并用脚本对商户、博客等公开接口施加每秒十几次的读请求）。点击图片可放大。</p>
+
+<div class="grid2">
+  <div class="card prom"><h4>Prometheus · 回答"数字是多少"</h4>采集与存储、写 PromQL 精确计算、判断告警。页面朴素，适合<b>验证假设</b>。</div>
+  <div class="card graf"><h4>Grafana · 回答"哪里不对劲"</h4>把 PromQL 画成面板，一屏看全局。适合<b>巡检和发现异常</b>。</div>
+  <div class="card sw"><h4>SkyWalking · 回答"慢在哪一步"</h4>单个请求的调用链瀑布图、端点排行、拓扑。适合<b>定位到具体调用</b>。</div>
+  <div class="card"><h4>一句话分工</h4>告警告诉你"出事了" → Grafana 看"哪个指标异常" → Prometheus 算"异常到什么程度" → SkyWalking 找"哪个调用导致的" → 代码。</div>
+</div>
+
+<h3 id="daily-routine">13.1 日常巡检路线（5 分钟）</h3>
+<table>
+  <tr><th style="width:6%">#</th><th style="width:28%">看哪里</th><th>看什么、怎么判断</th></tr>
+  <tr><td>1</td><td>Prometheus <a href="http://localhost:9090/alerts">/alerts</a></td><td>有没有 <span class="status down">firing</span> / pending 的告警。<b>先看告警再看面板</b>，避免漫无目的地翻图。</td></tr>
+  <tr><td>2</td><td>Prometheus <a href="http://localhost:9090/targets">/targets</a></td><td>所有采集目标是否 <span class="status up">UP</span>。某个目标 DOWN 时，它对应的面板会"没数据"，不要误读成"没流量"。</td></tr>
+  <tr><td>3</td><td>Grafana <b>hm-dianping 总览</b></td><td>从上往下扫：接口 QPS / P99 / 5xx → 秒杀结果与 Outbox 积压 → 依赖（连接池、Redis、Kafka、MySQL）→ JVM。看<b>拐点</b>：哪条曲线在什么时刻突变，几条曲线是否在同一时刻一起变。</td></tr>
+  <tr><td>4</td><td>SkyWalking <b>Endpoint</b> 页</td><td>按 Load / Latency 看有没有新出现的高频或慢端点（包括 <code>SpringScheduled/…</code> 这类后台任务）。</td></tr>
+  <tr><td>5</td><td>SkyWalking <b>Trace</b> 页</td><td>按"持续时间"筛选慢请求，点开瀑布图看最长的 span。</td></tr>
+</table>
+
+<h3 id="daily-prom">13.2 Prometheus 日常用法</h3>
+
+<h4>① Targets：先确认数据来源都活着</h4>
+<figure class="shot"><img src="images/observability/prom-targets.png" alt="prom-targets" loading="lazy"><figcaption><b>Status → Targets</b>。每个 job 一组；<b>State</b> 为 UP 表示最近一次抓取成功，<b>Last Scrape</b> 是距上次抓取的时间（应小于 15 秒），<b>Scrape Duration</b> 是抓取耗时。Redis 的三行 endpoint 相同（都经过 redis-exporter），靠 <code>target=</code> 参数区分节点。</figcaption></figure>
+<div class="callout"><b class="t">State 为 DOWN 时看 Error 列</b><code>connection refused</code> = 程序没启动；<code>context deadline exceeded</code> = 超时（网络或程序卡住）；<code>HTTP status 401/404</code> = 路径或鉴权不对。详见第 15 节。</div>
+
+<h4>② Graph → Table：精确看数值，适合"验证假设"</h4>
+<figure class="shot"><img src="images/observability/prom-table.png" alt="prom-table" loading="lazy"><figcaption>输入 <code>topk(6, rate(redis_commands_total{instance="redis://redis-node-1:6379"}[1m]))</code>，切到 <b>Table</b>：每秒调用最多的 6 个 Redis 命令。<code>zrange</code> 每秒约 340 次，远高于其他命令——这就是 13.5 节案例的关键证据。</figcaption></figure>
+
+<h4>③ Graph → Graph：看趋势</h4>
+<figure class="shot"><img src="images/observability/prom-graph.png" alt="prom-graph" loading="lazy"><figcaption>切到 <b>Graph</b>，左上角可改时间范围（这里是 15m）。曲线从 12:49 开始升起，就是压测脚本开始的时刻。注意：默认显示 <b>UTC 时间</b>，勾选上方 <b>Use local time</b> 才是北京时间（+8 小时）。</figcaption></figure>
+<table>
+  <tr><th style="width:42%">常用查询</th><th>用途</th></tr>
+  <tr><td><code>up == 0</code></td><td>哪些采集目标挂了</td></tr>
+  <tr><td><code>sum by (uri) (rate(http_server_requests_seconds_count{uri!~"/actuator.*"}[1m]))</code></td><td>每个接口的 QPS</td></tr>
+  <tr><td><code>topk(5, histogram_quantile(0.99, sum by (le, uri) (rate(http_server_requests_seconds_bucket[5m]))))</code></td><td>P99 最慢的 5 个接口</td></tr>
+  <tr><td><code>topk(6, rate(redis_commands_total[1m]))</code></td><td>Redis 里谁最忙</td></tr>
+  <tr><td><code>sum by (result) (increase(seckill_attempts_total[1h]))</code></td><td>最近 1 小时各种抢购结果的次数</td></tr>
+  <tr><td><code>&lt;任意查询&gt; offset 1d</code></td><td>和昨天同一时刻对比，判断是不是"一直都这样"</td></tr>
+</table>
+
+<h4>④ Alerts：告警状态</h4>
+<figure class="shot"><img src="images/observability/prom-alerts.png" alt="prom-alerts" loading="lazy"><figcaption><b>Alerts</b> 页按规则文件中的分组展示。绿色 inactive = 条件不满足；黄色 pending = 条件满足但还没持续够 <code>for</code> 的时长；红色 firing = 正式触发。图中 <code>RedisHitRateLow</code> 正在 firing，点开可看到当前值和标签，勾选右上角 <b>Show annotations</b> 可看到 summary 文案。</figcaption></figure>
+<div class="callout warn"><b class="t">firing ≠ 有人收到通知</b>本项目没有部署 Alertmanager，告警只会显示在这个页面上。生产环境需要 Alertmanager 负责分组、抑制、静默，并推送到钉钉 / 企业微信 / 短信。</div>
+
+<h3 id="daily-graf">13.3 Grafana 日常用法</h3>
+<p>地址 <a href="http://localhost:3000">http://localhost:3000</a>，账号密码 <code>admin / admin</code>（首次登录可 Skip 改密码）。左侧 <b>Dashboards → hm-dianping</b> 文件夹里有 5 个面板。</p>
+
+<h4>① 总览面板：一屏看全局</h4>
+<figure class="shot"><img src="images/observability/graf-overview.png" alt="graf-overview" loading="lazy"><figcaption><b>hm-dianping 总览</b>（Last 30 minutes，10 秒自动刷新）。分四行：<b>接口</b>（QPS / P99 / 5xx）、<b>秒杀业务</b>（抢购结果 / Outbox 积压 / 最早消息等待时长）、<b>依赖</b>（Hikari / Redis 命中率 / Kafka lag / MySQL / Redis 内存与连接）、<b>JVM</b>。此刻能读出：接口 QPS 约 2.5/s、P99 个位数毫秒、5xx 为 0；"抢购结果"显示 No data，因为还没有人发起过秒杀（Counter 在第一次 record 时才注册）；Redis 命中率只有 10%～15%，明显不正常。</figcaption></figure>
+<table>
+  <tr><th style="width:24%">操作</th><th>怎么做</th></tr>
+  <tr><td>改时间范围</td><td>右上角 <b>Last 30 minutes</b>；在任意图上<b>框选</b>一段区域可放大到这段时间，<code>Ctrl+Z</code> 回退</td></tr>
+  <tr><td>自动刷新</td><td>右上角刷新按钮旁的下拉，选 10s / 30s</td></tr>
+  <tr><td>看某一时刻所有曲线的值</td><td>鼠标悬停，提示框列出所有序列；点击图例只显示这一条，<code>Ctrl</code> + 点击可多选</td></tr>
+  <tr><td>全屏看某个面板</td><td>鼠标移到面板上按 <code>v</code></td></tr>
+  <tr><td>看面板背后的 PromQL</td><td>鼠标移到面板上按 <code>e</code>（或 ⋮ → Edit），见下图</td></tr>
+  <tr><td>临时写查询</td><td>左侧 <b>探索（Explore）</b>，和 Prometheus 的 Graph 页类似，但能和面板共用时间范围</td></tr>
+</table>
+
+<h4>② 编辑面板：看懂每张图是怎么算出来的</h4>
+<figure class="shot"><img src="images/observability/graf-edit.png" alt="graf-edit" loading="lazy"><figcaption>在"Redis 命中率"面板上按 <code>e</code>。下方 <b>Query</b> 区就是 PromQL：<code>hits 速率 / (hits 速率 + misses 速率)</code>；<b>Legend</b> 为 <code>{{instance}}</code>，所以每个 Redis 节点一条线。右侧可以改单位、阈值和描述。<b>看完点 Discard 放弃</b>——面板由文件 provision，长期修改应改 <code>docker/monitoring/grafana/dashboards/*.json</code>。</figcaption></figure>
+
+<h4>③ 中间件详细面板：从"哪类指标异常"深入到"哪个命令异常"</h4>
+<figure class="shot"><img src="images/observability/graf-redis.png" alt="graf-redis" loading="lazy"><figcaption><b>Redis Dashboard for Prometheus Redis Exporter 1.x</b>，顶部 <b>instance</b> 选 <code>redis-node-1</code>（主节点，只有它承接应用读写）。<b>Total Commands / sec</b> 按命令堆叠，最大的一块是 <code>zrange</code>；<b>Hits / Misses per Sec</b> 中黄色 misses 约 400/s，绿色 hits 约 50/s。<b>Memory Usage 显示 ∞%</b> 是因为本地 Redis 没设 <code>maxmemory</code>（除以 0），不是故障，但生产环境必须设置。</figcaption></figure>
+<div class="callout"><b class="t">读图习惯</b>先看<b>拐点时刻</b>，再看<b>同一时刻还有谁在变</b>。例如命中率在应用启动那一刻掉下去，同时 zrange 涨上来、客户端连接从 1 变 30——几条线互相印证，结论才可靠。</div>
+
+<h3 id="daily-sw">13.4 SkyWalking 日常用法</h3>
+<p>地址 <a href="http://localhost:8080">http://localhost:8080</a>。右上角是时间范围和时区开关（默认 UTC+0）；左侧菜单 <b>General Service → Services</b> 进入服务列表。</p>
+<figure class="shot"><img src="images/observability/sw-services.png" alt="sw-services" loading="lazy"><figcaption>服务列表：每个接入 agent 的应用一行，显示每分钟调用量、成功率、平均延迟和 Apdex。点击 <b>hm-dianping</b> 进入服务详情。</figcaption></figure>
+<figure class="shot"><img src="images/observability/sw-overview.png" alt="sw-overview" loading="lazy"><figcaption>服务详情 <b>Overview</b>：Apdex（用户满意度，1 为满分）、成功率、Load（每分钟调用量）、平均响应时间、P50～P99 分位线；下方还有实例维度和端点维度的排行。顶部日历条是事件时间线（如应用重启）。</figcaption></figure>
+
+<h4>① Endpoint：哪些端点最忙、最慢</h4>
+<figure class="shot"><img src="images/observability/sw-endpoint.png" alt="sw-endpoint" loading="lazy"><figcaption><b>Endpoint</b> 页：<code>GET:/shop/{id}</code> 这类是 HTTP 接口；<code>SpringScheduled/…relayPending</code> 是 <code>@Scheduled</code> 定时任务，agent 同样会为它生成调用链。<code>SeckillOrderOutboxRelay.relayPending</code> 每分钟 559 次，比任何一个 HTTP 接口都多——后台任务的调用量容易被忽视。</figcaption></figure>
+
+<h4>② Topology：服务依赖关系</h4>
+<figure class="shot"><img src="images/observability/sw-topology.png" alt="sw-topology" loading="lazy"><figcaption><b>Topology</b>：User → hm-dianping → MySQL（3308）/ Redis（6380）。节点变红表示成功率低于 95%。只有真正被调用过的依赖才会出现，所以此时没有 Kafka（还没发生秒杀下单）。</figcaption></figure>
+
+<h4>③ Trace：单个请求的瀑布图</h4>
+<figure class="shot"><img src="images/observability/sw-trace-detail.png" alt="sw-trace-detail" loading="lazy"><figcaption><b>Trace</b> 页：左侧是调用链列表（可按端点、状态、持续时间、traceId 筛选，列表上方下拉可改为按耗时排序），右侧是选中链路的瀑布图。这里选中的是 <code>GET:/shop/{id}</code>：总耗时 3ms，依次是 Redisson 分布式锁、BATCH_EXECUTE、HEXISTS 等。<b>左侧列表里夹杂着大量 <code>Lettuce/ZRANGE</code></b>——它们不属于任何 HTTP 请求，每次调用都单独成为一条链路，这是 13.5 节的线索之一。</figcaption></figure>
+<table>
+  <tr><th style="width:30%">想做什么</th><th>操作</th></tr>
+  <tr><td>找慢请求</td><td>Trace 页"持续时间"填下限（如 500），或改为按耗时排序</td></tr>
+  <tr><td>从日志跳到链路</td><td>日志里的 <code>[TID:xxx]</code> 复制到"追踪ID"搜索</td></tr>
+  <tr><td>只看报错的</td><td>"状态"选 Error</td></tr>
+  <tr><td>读瀑布图</td><td>找<b>最长的那条 span</b>；span 之间的空白 = 业务代码自身耗时（未生成 span 的方法），见 11 节</td></tr>
+</table>
+
+<h3 id="daily-case">13.5 实战：从一条告警定位到一行代码</h3>
+<p>下面是在本项目里真实走过的一遍排查，<b>全程没有写任何埋点</b>，用的都是 exporter 和 agent 自带的数据。</p>
+<ol class="steps">
+<li><b>告警</b>：<code>RedisHitRateLow</code> firing，当前值约 10%（Prometheus Alerts 页）。</li>
+<li><b>排除用户流量</b>：Grafana 总览中，应用刚启动、<b>接口 QPS 为 0</b> 时，Redis 已经被持续读写、命中率已经很低 → 读 Redis 的不是用户请求，而是<b>应用内部的后台任务</b>。</li>
+<li><b>找到命令</b>：Redis 面板 Total Commands / sec 中 <code>zrange</code> 最高；Prometheus 中算出 <code>zrange ≈ 403/s</code>、<code>misses ≈ 410/s</code>——未命中几乎全部来自 ZRANGE。ZRANGE 是 ZSet 命令，常用于延时队列 / 待处理队列 → 推测是<b>某个任务在轮询空队列</b>。</li>
+<li><b>推算循环结构</b>：<code>set</code>、<code>evalsha</code>、<code>get</code> 三个命令速率完全相同（28.8/s）→ 很可能是同一个循环里每轮各执行一次（分布式锁续期：SET NX + 比较后续期脚本，脚本内部的 GET / PEXPIRE 也会计入命令统计）。<code>403 ÷ 28.8 ≈ 14</code> → 每轮查询 14 个队列。</li>
+<li><b>抓现场</b>：<code>MONITOR</code> 抓 1 秒，ZRANGE 的 key 都是 <code>seckill:order:handoff:{voucherId}</code>，共 14 个不同的 voucherId，与 <code>tb_seckill_voucher</code> 的 14 行一致；这些券早已结束，key 并不存在。
+<pre data-lang="powershell"><code>docker compose exec redis-node-1 sh -c "timeout 1 redis-cli -a 123456 --no-auth-warning MONITOR | grep -i zrange | head -30"</code></pre>
+<div class="callout warn"><b class="t">MONITOR 很重</b>它会把每条命令都推给客户端，生产环境只抓一两秒。</div></li>
+<li><b>定位代码</b>：全局搜索 <code>order:handoff</code> → <code>SeckillOrderHandoffService.findFirst()</code> → <code>SeckillOrderHandoffRelay.run()</code>：一个常驻线程，把 Redis 已受理的订单批量搬进 MySQL Outbox；没有数据时只 <code>sleep(20ms)</code>，且每轮遍历<b>全部</b>秒杀券。空闲期按高峰节奏空转：14 张券 × 每秒约 29 轮 ≈ 每秒 400 次空查。</li>
+<li><b>旁证（SkyWalking）</b>：Trace 列表里大量独立的 <code>Lettuce/ZRANGE</code> 链路。它们还引出了第二个问题：本地 OAP 使用 H2 内存存储、堆只有 1G，每秒数百条链路很快把 OAP 撑到 <code>OutOfMemoryError</code>（见 15 节踩坑记录）。</li>
+</ol>
+<div class="callout ok"><b class="t">结论与改进方向</b>
+<p>① <b>Redis 全局命中率 ≠ 业务缓存命中率</b>：<code>keyspace_hits/misses</code> 统计所有读操作，后台轮询空 key 也算 miss。告警阈值要结合基线，或改为按业务埋点统计缓存命中率。</p>
+<p>② <b>忙轮询要考虑空闲期成本</b>：可改为空闲时指数退避（20ms → 最长 1s，有数据立即恢复）、只轮询未结束或刚结束的券，或改为事件驱动（写入时登记"有待搬运数据的券"）。</p></div>
+
+<!-- ============================================================ -->
+<h2 id="troubleshoot">14. 排查实战流程</h2>
 <p>以"周五晚 8 点商详接口 P99 从 80ms 涨到 2s、错误率 5%"为例：</p>
 <ol class="steps">
 <li><b>响应与沟通</b>：群里回复"我在处理"，影响核心链路就升级。</li>
@@ -699,7 +820,7 @@ Set-Content skywalking-agent\config\apm-trace-ignore-plugin.config 'trace.ignore
 </table>
 
 <!-- ============================================================ -->
-<h2 id="pitfalls">14. 踩坑记录</h2>
+<h2 id="pitfalls">15. 踩坑记录</h2>
 <p>以下都是本次搭建中真实遇到的问题，报错信息本身就是最好的线索：</p>
 
 <table>
@@ -715,6 +836,7 @@ Set-Content skywalking-agent\config\apm-trace-ignore-plugin.config 'trace.ignore
   <tr><td><code>redis-node-3</code> 启动失败：<code>failed to set up container networking: Address already in use</code></td><td>新加的 kafka-exporter 没指定 IP，被自动分配到了 redis-node-3 写死的 <code>172.30.0.12</code></td><td>给所有新容器指定 <code>.30</code> 之后的固定 IP（见第 8 节）</td></tr>
   <tr><td>SkyWalking 慢链路列表全是 <code>GET:/actuator/prometheus</code></td><td>Prometheus 每 15 秒抓取一次，每次都生成链路</td><td>启用 trace-ignore 插件，规则写 <code>GET:/actuator/**</code>（见第 11 节）</td></tr>
   <tr><td>Docker Desktop 启动报 <code>initializing Inference manager / Secrets Engine: listening on unix://...: remove ...: The file cannot be accessed by the system</code></td><td>Docker Desktop 未正常退出（直接关机等），残留的 AF_UNIX socket 文件无法删除</td><td>点 <b>Quit</b>（<b>不要</b>点 Reset to factory defaults，会清空所有镜像和数据卷），在<b>系统 PowerShell</b> 中把 <code>%LOCALAPPDATA%\Docker\run</code> 和 <code>%LOCALAPPDATA%\docker-secrets-engine</code> 重命名备份，再启动 Docker。预防：关机前先在托盘 Quit Docker Desktop</td></tr>
+  <tr><td>SkyWalking UI 白屏，OAP 日志大量 <code>java.lang.OutOfMemoryError</code></td><td>OAP 使用 H2 <b>内存</b>存储、<code>-Xmx1g</code>；Handoff 线程每秒数百次 ZRANGE 不属于任何请求，<b>每次都单独生成一条链路</b>，数据很快撑满堆</td><td><code>docker restart hm-dianping-dev-oap-1</code>（H2 数据会清空）。根治要减少无意义的后台调用（见 13.5）；学习环境也可调大 <code>JAVA_OPTS</code> 或缩短 <code>SW_CORE_RECORD_DATA_TTL</code>；生产环境用 Elasticsearch / BanyanDB 存储并配置采样</td></tr>
 </table>
 
 <h3>从报错判断问题在哪一层</h3>
@@ -728,7 +850,7 @@ Set-Content skywalking-agent\config\apm-trace-ignore-plugin.config 'trace.ignore
 </table>
 
 <!-- ============================================================ -->
-<h2 id="interview">15. 面试怎么讲</h2>
+<h2 id="interview">16. 面试怎么讲</h2>
 <div class="grid2">
   <div class="card prom"><h4>"你们的监控是怎么做的？"</h4>
   <p>应用通过 Micrometer 暴露 JVM、接口、连接池和业务指标，MySQL、Redis、Kafka 用对应的 exporter 采集，Prometheus 每 15 秒拉取并按规则告警，Grafana 做大盘。业务上我加了秒杀结果计数和 Outbox 积压指标，积压时长超过 60 秒就告警。</p></div>
@@ -768,6 +890,12 @@ Set-Content skywalking-agent\config\apm-trace-ignore-plugin.config 'trace.ignore
     });
   }, { rootMargin: '0px 0px -75% 0px' });
   targets.forEach(t => io.observe(t));
+</script>
+<div class="lightbox" id="lb"><img alt=""></div>
+<script>
+(function(){var lb=document.getElementById('lb'),im=lb.querySelector('img');
+document.querySelectorAll('figure.shot img').forEach(function(i){i.addEventListener('click',function(){im.src=i.src;lb.classList.add('on');});});
+lb.addEventListener('click',function(){lb.classList.remove('on');});})();
 </script>
 </body>
 </html>
