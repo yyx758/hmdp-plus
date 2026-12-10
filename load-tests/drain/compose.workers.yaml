@@ -1,0 +1,6 @@
+services:
+  app-worker:
+    extends:
+      file: compose.yaml
+      service: app
+    ports: !reset []
