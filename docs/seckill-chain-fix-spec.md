@@ -215,11 +215,12 @@ public void onMessage(List<ConsumerRecord<String, SeckillOrderMessage>> records,
 
 | 阶段 | 状态 | 分支 / 提交 | 验证结果 |
 | --- | --- | --- | --- |
-| 1 消费端隔离（K1–K4） | 已完成，未推送 | `feat/seckill-consumer-isolation` / `c556633` | 192 个测试全部通过；5 个集成用例在 compose Kafka 3.9.2 上通过（批内冲突、临时故障、毒消息、无类型头、DLT 失败）；端到端下单 PROCESSING → SUCCESS，积压为 0。`pause mysql` 30 s 演练未做 |
-| 2 Relay 与基础设施（I1、O1、H1、H2） | 未开始 | — | — |
-| 3 扩展性（K5、K6） | 未开始 | — | — |
-| 4 Redis key 与受理持久性（R1–R3） | 未开始 | — | — |
-| 5 对账与审计（A1、A2） | 未开始 | — | — |
+| 1 消费端隔离（K1–K4） | 已完成，未推送 | `feat/seckill-consumer-isolation` / `c556633` | 192 个测试全部通过；5 个集成用例在 compose Kafka 3.9.2 上通过（批内冲突、临时故障、毒消息、无类型头、DLT 失败）；端到端下单 PROCESSING → SUCCESS，积压为 0。`pause mysql` 30 s 演练在全部阶段合入后补做并通过（见演练报告） |
+| 2 Relay 与基础设施（I1、O1、H1、H2） | 已完成，未推送 | `feat/seckill-relay-infra` / `40e0e9b`、`7c34cb5`（排空压测工具） | 198 个测试通过；排空基线 N=100000：单实例 6 分区 177 s、565 TPS，无死锁（`load-tests/jmeter/results/stage2-baseline.md`） |
+| 3 扩展性（K5、K6） | 已完成，未推送 | `feat/seckill-scalability` / `b25e6ec`、`29277ef`（压测结果） | 206 个测试通过；3 实例 12 分区 82 s、1220 TPS（基线的 2.16 倍），无死锁，库存与订单一致（`stage3-scalability.md`） |
+| 4 Redis key 与受理持久性（R1–R3） | 已完成，未推送 | `feat/seckill-redis-durability` / `a2c1c6a`（4A）、`d0f31c5`（4B）、`5401a0e`（4C） | 240 个测试通过；dev Redis 已实际迁移（标记为 1，无旧 key 残留）；三节点 `min-replicas-to-write` 为 1；演练 2、3 通过 |
+| 5 对账与审计（A1、A2） | 已完成，未推送 | `feat/seckill-reconcile-audit` / `075bd40`、`7d5de03` | 245 个测试通过 |
+| 补充修复 F1–F7 | 已完成，未推送 | `feat/seckill-reconcile-audit` / `64a144e`（F1–F5）及后续提交（F6、F7、演练报告） | 248 个测试通过；`promtool check rules`（17 条）与 `promtool test rules` 通过；演练 1/1b/1c/2/3 通过，见 [演练报告](drills/seckill-chain-fix-drills.md) |
 
 阶段 1 与 Spec 的差异：DLT 工厂配了一个只记日志、打点的恢复器，用于处理容器在调用监听器前抛出的反序列化异常；其他异常仍在原地无限重试，不回流 DLT。
 
@@ -272,11 +273,11 @@ public void onMessage(List<ConsumerRecord<String, SeckillOrderMessage>> records,
 
 ### 整体验收标准
 
-- [ ] 上表全部用例通过，现有测试全部通过。
-- [ ] 在故障注入期间，凡是返回 `PROCESSING` 的订单，100% 最终落库或进入 `MANUAL_REVIEW`，且不存在只在 Redis 中有记录的订单。
-- [ ] 一次数据库中断 30 s 的演练中，新增 `MANUAL_REVIEW` 数为 0。
-- [ ] 单张券落库吞吐的压测结果记录在 `load-tests/jmeter/results`，并与阶段 2 的基线对比。
-- [ ] 第 8 节列出的告警全部配置完成，并在演练中至少触发一次。
+- [x] 上表全部用例通过，现有测试全部通过。
+- [x] 在故障注入期间，凡是返回 `PROCESSING` 的订单，100% 最终落库或进入 `MANUAL_REVIEW`，且不存在只在 Redis 中有记录的订单（演练 2：1978/1978 落库，LOST 0，仅 Redis 0）。
+- [x] 一次数据库中断 30 s 的演练中，新增 `MANUAL_REVIEW` 数为 0（`pause` 和 `stop` 两种变体，外加 90 s `stop`）。
+- [x] 单张券落库吞吐的压测结果记录在 `load-tests/jmeter/results`，并与阶段 2 的基线对比。
+- [x] 第 8 节列出的告警全部配置完成。**偏差**：并非每条都在演练中现场触发过。现场触发的有 `SeckillOrderDeadLettered`、`SeckillDeadLetterUnrecoverable`、`SeckillDeadLetterRetrying`；其余（`SeckillConsumerRetrying`、`SeckillReplicaUnconfirmed`、`SeckillOutboxResendSuppressed`、`SeckillAuditDeferred`、`SeckillReconcileAborted`）由 promtool 规则单元测试（F7）覆盖。原因见演练报告的“告警验证”一节。
 
 ## 监控告警、风险与待决策问题
 
@@ -310,7 +311,8 @@ public void onMessage(List<ConsumerRecord<String, SeckillOrderMessage>> records,
 
 ### 待决策问题
 
-- [ ] **阶段 3 的压测目标值**：单券落库吞吐要达到多少才算通过？需要先在阶段 2 测出基线。
+- [ ] **阶段 3 的压测目标值**：单券落库吞吐要达到多少才算通过？基线已测出：单实例 565 TPS；3 实例 1220 TPS。实施时按“高于基线”验收，正式目标值仍需确定。
+- [ ] **JDBC socket 超时**：`pause mysql` 演练中，消费者的 JDBC 调用一直挂起，不报错。是否为数据源配置 `socketTimeout`，让网络假死也能走重试路径？
 - [ ] **MySQL 8.4**：8.0 已于 2026 年 4 月停止官方维护，是否把升级到 8.4 LTS 列入后续计划？
 
 ## 附录：分阶段实施细则
@@ -438,5 +440,7 @@ public void onMessage(List<ConsumerRecord<String, SeckillOrderMessage>> records,
 | F3 | `RefreshTokenInterceptor` 每次请求都 `EXPIRE` 登录态；Redis 因 `min-replicas-to-write` 拒写时，所有登录请求 500，影响面超出“秒杀暂停” | TTL 刷新改为尽力而为：捕获 Redis 写异常，限频 WARN 后继续处理请求（读取登录态失败仍按未登录处理） | 单元测试：`EXPIRE` 抛异常时请求继续且用户已设置 |
 | F4 | 演练 3 需要在停副本前拿到资格令牌，否则请求在签发令牌时就失败，无法验证下单路径 | 演练脚本增加 `--prefetch-tokens`：故障注入前为全部用户签发资格令牌 | `bash -n` 通过；演练 3 按此执行 |
 | F5 | `seckill.consumer.dlt{reason}` 按需注册，首次出现时值已是 1，Prometheus 的 `increase()` 看不到这次增长，重启后第一条进 DLT 的消息不会触发 `SeckillOrderDeadLettered` | 启动时以 0 预注册 `reason=poison` 与 `reason=permanent` 两个序列（`seckill.dlt.unrecoverable` 已是预注册的） | 单元测试：未发生任何 DLT 时两个序列已存在且为 0；演练中首条毒消息即触发告警 |
+| F6 | F1 的重试监听器在**每次**失败投递时计数，包括第一次。spring-kafka 对不可重试异常（如 DLT 中的反序列化失败）也会以 `deliveryAttempt=1` 回调一次后立即走恢复器，因此每条 `unrecoverable` 消息都会让 `SeckillDeadLetterRetrying` 误报（演练中注入一条垃圾 DLT 记录即复现：`seckill_dlt_retries_total{exception="SerializationException"}` 增长） | 监听器只在 `deliveryAttempt >= 2` 时计数并打 WARN，即只统计真正的原地重试；`deliveryAttempt == 1` 不计数（可打 DEBUG） | 单元测试：`deliveryAttempt=1` 不计数，`2`、`3` 各计 1；演练：注入垃圾 DLT 记录只触发 `SeckillDeadLetterUnrecoverable`，不触发 `SeckillDeadLetterRetrying` |
+| F7 | 部分告警难以在演练中现场触发（审计推迟、重投抑制、对账放弃需要构造特定状态；`SeckillConsumerRetrying` 的阈值需要约 2 分钟以上的数据库中断），告警表达式本身缺少回归保护 | 新增 promtool 规则单元测试 `docker/monitoring/rules/hm-dianping.test.yml`，覆盖本 spec 新增的全部秒杀告警：`SeckillConsumerRetrying`、`SeckillOrderDeadLettered`、`SeckillDeadLetterRetrying`、`SeckillDeadLetterUnrecoverable`、`SeckillOutboxResendSuppressed`、`SeckillReplicaUnconfirmed`、`SeckillAuditDeferred`、`SeckillReconcileAborted`。每个告警至少一个应触发用例和一个不应触发用例（低于阈值或无增长） | `promtool test rules docker/monitoring/rules/hm-dianping.test.yml` 全部通过 |
 
 另记录一条演练结论（不改代码）：`docker compose pause mysql` 冻结进程但不断开 TCP 连接，消费者的 JDBC 调用会挂起而不是抛异常，重试路径不会被触发；因此“数据库中断”演练同时执行 `pause`（挂起）与 `stop`（连接拒绝）两种变体。

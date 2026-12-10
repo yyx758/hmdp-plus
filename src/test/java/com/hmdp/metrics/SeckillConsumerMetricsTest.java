@@ -27,7 +27,12 @@ class SeckillConsumerMetricsTest {
         Exception failure = new KafkaException("listener failed", new IllegalStateException("missing outbox"));
 
         listener.failedDelivery(record, failure, 1);
+        assertNull(registry.find("seckill.dlt.retries").tag("exception", "IllegalStateException").counter());
+
         listener.failedDelivery(record, failure, 2);
+        assertEquals(1.0, registry.get("seckill.dlt.retries").tag("exception", "IllegalStateException").counter().count());
+
+        listener.failedDelivery(record, failure, 3);
 
         assertEquals(2.0, registry.get("seckill.dlt.retries").tag("exception", "IllegalStateException").counter().count());
         assertNull(registry.find("seckill.consumer.retries").counter());

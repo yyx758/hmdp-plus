@@ -56,6 +56,9 @@ public class SeckillConsumerMetrics {
         return new RetryListener() {
             @Override
             public void failedDelivery(ConsumerRecord<?, ?> record, Exception ex, int deliveryAttempt) {
+                if (deliveryAttempt < 2) {
+                    return;
+                }
                 String name = rootCause(ex).getClass().getSimpleName();
                 log.warn("Retrying seckill DLT record in place, topic={}, partition={}, offset={}, exception={}, attempt={}",
                         record.topic(), record.partition(), record.offset(), name, deliveryAttempt);
