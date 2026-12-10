@@ -383,8 +383,27 @@ public void onMessage(List<ConsumerRecord<String, SeckillOrderMessage>> records,
 | 4B.1 R1 配置 | `docker/redis/master.conf`、`replica.conf` 加 `min-replicas-to-write 1`、`min-replicas-max-lag 10` | 重建 Redis 后 `CONFIG GET min-replicas-to-write` 为 1 |
 | 4B.2 R1 WAIT | 专用 `seckillRedisTemplate`（`LettuceConnectionFactory`，`shareNativeConnection=false`，连接池；Sentinel/单机沿用现有配置来源）；同一个 `RedisCallback` 中 `EVALSHA`（`NOSCRIPT` 时回退 `EVAL`）后 `WAIT <wait-replicas> <wait-timeout-ms>`；脚本返回 0 且 WAIT ≥ wait-replicas → `PROCESSING`；否则 → `UNKNOWN`（带 orderId、voucherId），`seckill.accept.replica_unconfirmed` 加一；Redis 返回 `NOREPLICAS` 错误 → “结果未确认”，库存不变 | 单元测试覆盖三种分支；告警 `SeckillReplicaUnconfirmed`（1 分钟内 replica_unconfirmed 占下单成功数 1% 以上）写入规则文件 |
 | 4B.3 | 按券受理模式（见上），Flyway V13 | 单元测试：`mysql-outbox` 券走同步 Outbox，其他券走 Redis |
-| 4C.1 | `SeckillRedisKeyMigrationRunner`（`ApplicationRunner`，`hmdp.seckill.key-migration.mode=forward\|reverse\|off`，默认 `forward`）。对 MySQL 中每张券：设置新旧两个恢复闸门（TTL 300 s）→ 对 stock、buyers、meta、handoff、accepted:user 执行“旧存在且新不存在才 RENAME”→ `SCAN` 迁移资格令牌 → 把全局受理 Hash、审计 ZSet、过期 ZSet 中属于该券的条目复制到新 key（旧全局受理 Hash 保留，供 7 天兜底）→ 释放闸门。完成后写 `seckill:key-migration:v2` 标记，再次启动直接跳过；`reverse` 做反向迁移并删除标记 | 集成测试（compose Redis，使用测试专用 voucherId）：构造旧布局数据 → forward 后逐项相等 → 再 forward 幂等 → reverse 后与原数据逐项相等 |
-| 4C.2 | 发布前检查：迁移开始前若任一券 Handoff 非空或 Outbox 有 `PENDING/SENT` 记录，记录 WARN 并继续（Handoff 会被一并 RENAME，不丢） | 单元测试 |
+| 4C.1 | `SeckillRedisKeyMigrationRunner`（`ApplicationRunner`，`@Order(Ordered.HIGHEST_PRECEDENCE)`；`hmdp.seckill.key-migration.mode=forward\|reverse\|off`，默认 `forward`）。流程见下方“迁移流程” | 集成测试（compose Redis，测试专用 voucherId）：构造旧布局数据 → forward 后逐项相等 → 再 forward 幂等 → reverse 后与原数据逐项相等；forward 期间新代码路径看到闸门（Lua 返回 8） |
+| 4C.2 | 库存初始化器 `SeckillVoucherStockInitializer` **保持原行为**：只刷新元数据与本地缓存，不补建库存与购买集合（这两项只能由对账重建，用 MySQL 库存补建会在有在途订单时超卖）。因为它不写库存 key，迁移前运行也不会与迁移冲突；迁移工具排在它之前执行即可（`HIGHEST_PRECEDENCE`），不需要标记判断 | 初始化器代码与阶段 4B 一致；迁移集成测试覆盖元数据被 RENAME 覆盖的情况 |
+| 4C.3 | 发布前检查：迁移开始前若任一券 Handoff 非空或 Outbox 有 `PENDING/SENT` 记录，记录 WARN 并继续（Handoff 会被一并迁移，不丢） | 单元测试 |
+
+**迁移流程（4C.1）**
+
+启动顺序上的约束：Web 服务在 `ApplicationRunner` 之前已开始接收请求，Handoff Relay（`SmartLifecycle`）也已启动，所以迁移不能逐券“加闸—迁移—放闸”，否则尚未轮到的券会读到空的新 key。
+
+1. 若标记 `seckill:key-migration:v2` 已存在，直接结束（forward）。
+2. 用 `SET seckill:key-migration:lock <owner> NX PX 600000` 抢迁移锁；抢不到的实例轮询等待标记出现（最多 10 分钟，超时 ERROR 并让应用启动失败）。
+3. 读取 MySQL 中全部秒杀券，**先**为每张券设置新旧两个恢复闸门（`seckill:{<v>}:recovery` 与 `seckill:recovery:<v>`，TTL 600 s）。新旧代码的下单 Lua 都会返回 8（正在恢复），Relay 跳过这些券。
+4. 逐券迁移，旧 key 一律视为权威（标记写入前新代码没有在这些 key 上下单；启动初始化器只会在新 key 上写元数据，被 RENAME 覆盖无害）：
+   - 库存、购买集合、元数据、Handoff、用户受理索引、订阅用户集合、订阅队列、订阅状态：旧 key 存在则 `RENAME` 到新 key（覆盖新 key，保留 TTL）；
+   - 资格令牌：`SCAN MATCH seckill:access:token:{<v>}:*` 逐个 `RENAME` 到 `seckill:{<v>}:access:<userId>`；
+   - 受理凭证：`HSCAN` 旧全局 Hash，按值中的 voucherId 分组 `HSET` 到各券新 Hash；旧全局 Hash 保留（7 天只读兜底）；
+   - 受理审计、凭证过期 ZSet：`ZSCAN` 旧全局 ZSet，按 orderId 查受理凭证得到 voucherId，`ZADD` 到各券新 ZSet 后从旧 ZSet `ZREM`；找不到凭证的成员留在旧 ZSet 并 WARN；
+   - 旧全局隔离 ZSet（`seckill:order:handoff:quarantine`）是人工核对数据，原样保留不迁移；
+   - 该券迁移完成后删除它的两个闸门。
+5. 全部券完成后写标记、释放锁。不补建库存：迁移后仍缺库存 key 的券由对账重建处理。
+6. `reverse`：同样先加全部闸门，再按相反方向 `RENAME`，受理凭证与审计/过期 ZSet 从各券新 key 合并回旧全局 key 后删除新 key，最后删除标记。
+7. 迁移中途失败：已迁移的券已放闸，未迁移的券闸门在 TTL 后自动过期；重新启动会再次执行（RENAME 只在旧 key 存在时进行，天然可重入）。
 
 故障演练（主节点故障、无副本拒写）在全部阶段完成后统一执行，见“故障演练”。
 

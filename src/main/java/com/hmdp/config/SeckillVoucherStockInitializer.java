@@ -10,6 +10,8 @@ import lombok.extern.slf4j.Slf4j;
 import org.springframework.boot.ApplicationArguments;
 import org.springframework.boot.ApplicationRunner;
 import org.springframework.stereotype.Component;
+import org.springframework.core.Ordered;
+import org.springframework.core.annotation.Order;
 
 import jakarta.annotation.Resource;
 import java.util.Collections;
@@ -21,6 +23,7 @@ import java.util.stream.Collectors;
 /** 启动时恢复秒杀活动元数据，并通过订单、Outbox、Handoff 重建 Redis 交易投影。 */
 @Slf4j
 @Component
+@Order(Ordered.HIGHEST_PRECEDENCE + 1)
 public class SeckillVoucherStockInitializer implements ApplicationRunner {
 
     @Resource
