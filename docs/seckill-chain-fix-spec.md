@@ -273,7 +273,7 @@ public void onMessage(List<ConsumerRecord<String, SeckillOrderMessage>> records,
 
 ### 整体验收标准
 
-- [x] 上表全部用例通过，现有测试全部通过（逐项证据见演练报告“测试计划逐项追溯”：[seckill-chain-fix-drills.md](drills/seckill-chain-fix-drills.md)）。
+- [x] 上表全部用例通过，现有测试全部通过（逐项证据见演练报告“测试计划逐项追溯”和“附录步骤逐项验证”：[seckill-chain-fix-drills.md](drills/seckill-chain-fix-drills.md)）。
 - [x] 在故障注入期间，凡是返回 `PROCESSING` 的订单，100% 最终落库或进入 `MANUAL_REVIEW`，且不存在只在 Redis 中有记录的订单（演练 2：1978/1978 落库，LOST 0，仅 Redis 0）。
 - [x] 一次数据库中断 30 s 的演练中，新增 `MANUAL_REVIEW` 数为 0（`pause` 和 `stop` 两种变体，外加 90 s `stop`）。
 - [x] 单张券落库吞吐的压测结果记录在 `load-tests/jmeter/results`，并与阶段 2 的基线对比。

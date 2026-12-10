@@ -131,6 +131,54 @@ seckill_accept_replica_unconfirmed_total 1369
 | 并发对账 | 5 | `SeckillOrderReconciliationIntegrationTest.concurrentConsumerProducesConsistentRebuild`；演练 5 中接口返回 `COMPLETED`，结果一致 | 通过 |
 | 审计隔离 | 5 | `SeckillInventoryAuditServiceTest.deferralsAreIsolatedLoggedAndReset`；演练 5 中 `SeckillAuditDeferred` 触发 | 通过 |
 
+## 附录步骤逐项验证
+
+下表逐条对照 spec“附录：分阶段实施细则”和“演练中发现的补充修复”中每一步的验收标准。
+
+- 单元测试和集成测试：引用提交 `9193287` 上最终全量运行的 surefire 报告，所列测试类的失败数和错误数均为 0。`9193287` 之后的提交只改动了文档。
+- 环境检查：在 HEAD 对应的 dev 环境中重新执行，日期为 2026-12-10。
+
+| 步骤 | 验收标准要点 | 证据 | 结果 |
+| --- | --- | --- | --- |
+| 2.1 I1 | compose 配置有效；`metadata.version` 为 3.9-IV0；数据目录下有分区 | `docker compose config -q` 通过；`FinalizedVersionLevel: 3.9-IV0`；`/var/lib/kafka/data` 下有 12 个 `hmdp.seckill-order.v1-*` 目录 | 通过 |
+| 2.2 O1 | 两线程认领不相交，25 + 15 = 40 | `SeckillOrderOutboxClaimIntegrationTest.concurrentClaimsAreDisjointAndCoverDispatchableRows`；`SeckillOrderOutboxRelayTest.dispatchesClaimedEvents` | 通过 |
+| 2.3 H1 | 同步器 ZADD 的 member 与 score | `SeckillVoucherRedisSynchronizerTest.newVoucherSynchronizesInitialStockAndCompleteMetadata` 等 5 个 | 通过 |
+| 2.4 H1 | 新券 1 s 内进入 Outbox | `SeckillOrderHandoffRelayVisibilityIntegrationTest.seesVoucherAddedAfterInitialRegistryRefreshWithinOneSecond` | 通过 |
+| 2.5 H2 | 他人持有租约时跳过；两实例不同时处理同一券 | `SeckillOrderHandoffRelayTest.leaseHeldByAnotherOwnerSkipsVoucher`、`twoInstancesDoNotProcessTheSameVoucherConcurrently`；演练 5 中伪造租约使对账放弃 | 通过 |
+| 2.6 | 闸门存在时不调用 `findFirst`，写入 paused | `SeckillOrderHandoffRelayTest.recoveryGatePausesVoucher` | 通过 |
+| 2.7 | 基线报告字段齐全 | `load-tests/jmeter/results/stage2-baseline.md`：6 分区、1 实例、N=100000、177 s、565 TPS、死锁 0、库存一致 | 通过 |
+| 3.1 K5 | key 为 orderId | `SeckillOrderKafkaProducerTest.usesOrderIdAsKey` | 通过 |
+| 3.2 K5 | 多券批次按 voucherId 升序扣库存 | `VoucherOrderPersistenceServiceTest.locksStockRowsInAscendingVoucherOrder` | 通过 |
+| 3.3 K5 | 12 个分区 | `kafka-topics.sh --describe`：`PartitionCount: 12` | 通过 |
+| 3.4 K6 | 重投间隔配置生效 | `application.yaml`：`sent-recheck-seconds` 默认 300；演练 5 中通过环境变量改为 30 后，抑制计数随之出现 | 通过 |
+| 3.5 K6 | 积压计算与失败路径 | `SeckillOrderConsumerLagMonitorTest.sumsAllTopicPartitionsIncludingUncommittedOnes`、`queryFailureMakesLagUnknown` | 通过 |
+| 3.6 K6 | 积压期间不重投，恢复后无重复 | `SeckillOrderOutboxResendIntegrationTest.defersSentWhileLagIsHighThenResendsWithoutDuplicateOrders`；演练 5：12000/12000 无重复 | 通过 |
+| 3.7 K6 | 达到上限转人工，未达上限发送并计数 | `SeckillOrderOutboxRelayTest.movesExhaustedSentRowsToReviewEvenDuringHighLag`、`resendsBelowLimitWhenLagIsUnknown`、`suppressesOnlySentRowsWhenLagIsHigh` | 通过 |
+| 3.8 / 5.4 | `promtool check rules` | 17 条规则，SUCCESS | 通过 |
+| 3.9 | 库存一致，死锁 0，TPS 高于基线 | `stage3-scalability.md`：1220 TPS（2.16 倍，满足已定的 2 倍目标），死锁 0，库存一致 | 通过 |
+| 4A.1 / 4A.2 | 全量测试与新测试通过 | 254/254 通过，其中包括 `SeckillLuaClusterCompatibilityTest`、`SeckillOrderReceiptServiceTest.terminalAndCleanupUseVoucherScopedKeys` | 通过 |
+| 4A.3 R3 | 两个脚本写入的 key 集合相同，`autoIssued` 正确 | `SeckillAcceptanceScriptsIntegrationTest.manualAndAutomaticCreateSameAcceptanceKeys`；`SeckillAcceptedOrderAuditServiceTest.auditsEachVoucherAndPreservesAutoIssued` | 通过 |
+| 4A.4 | 状态查询的三种情况（MySQL 优先、新 key、旧 hash） | `VoucherOrderSeckillTimeTest.returnsCompletedOrderFromMysql`、`mysqlMissChecksVoucherReceiptThenLegacyReceipt`、`mysqlMissWithoutVoucherIdDoesNotReadEitherReceipt` 等；`VoucherOrderStatusControllerTest.forwardsOptionalVoucherId` | 通过 |
+| 4A.5 | 两张券各自的审计 ZSet 都被处理 | `SeckillAcceptedOrderAuditServiceTest.auditsEachVoucherAndPreservesAutoIssued`；`SeckillReceiptVoucherRegistryTest` | 通过 |
+| 4B.1 R1 | `min-replicas-to-write` 为 1 | 三个节点 `CONFIG GET` 均返回 1 | 通过 |
+| 4B.2 R1 | WAIT 三种分支；告警写入规则 | `SeckillAcceptanceRedisExecutorTest`（3 个）；`VoucherOrderSeckillTimeTest.insufficientReplicasReturnsUnknownAndCountsIt`、`noReplicasWriteRejectionIsUnconfirmed`；`SeckillReplicaUnconfirmed` 已写入规则并在演练 4 中触发 | 通过 |
+| 4B.3 | `mysql-outbox` 券走同步 Outbox | `VoucherOrderSeckillTimeTest.mysqlOutboxVoucherUsesSynchronousOutbox`、`redisHandoffModeDoesNotCallOutboxOnRequestThread` | 通过 |
+| 4C.1 | 正向迁移逐项相等、幂等，反向迁移可恢复，期间闸门生效 | `SeckillRedisKeyMigrationIntegrationTest.forwardIsReentrantAndReverseRestoresEverything`；dev Redis 已实际迁移，标记为 1 | 通过 |
+| 4C.2 | 初始化器与 4B 一致 | `git diff d0f31c5 HEAD` 中该文件只新增了 `@Order(HIGHEST_PRECEDENCE + 1)` 及其 import；`SeckillVoucherStockInitializerTest` 通过 | 通过 |
+| 4C.3 | 迁移工具单元测试 | `SeckillRedisKeyMigrationRunnerTest`（4 个） | 通过 |
+| 5.1 A1 | 并发对账结果一致 | `SeckillOrderReconciliationIntegrationTest.concurrentConsumerProducesConsistentRebuild`；`SeckillOrderReconciliationServiceTest`（9 个） | 通过 |
+| 5.2 A2 | 审计按券隔离；第 3 次推迟时 ERROR 且 gauge 为 3 | `SeckillInventoryAuditServiceTest.deferralsAreIsolatedLoggedAndReset`；演练 5 告警触发 | 通过 |
+| 5.3 A2 | 数量一致时不 SSCAN，不一致时找出差异 | `SeckillInventoryAuditServiceTest.equalCountsAvoidScanAndUserQuery`、`differingCountsReportMissingAndExtra` | 通过 |
+| F1 | 单元测试；规则检查；演练触发 | `SeckillConsumerMetricsTest`；promtool；`SeckillDeadLetterRetrying` 现场触发 | 通过 |
+| F2 | 全量测试不影响 dev 消费组 | 最终全量运行后：不存在测试消费组 `hmdp-batch-mapper-integration-test`；`hmdp-seckill-order` 和 `hmdp-seckill-order-dlt` 的积压均为 0 | 通过 |
+| F3 | `EXPIRE` 失败时请求继续 | `RefreshTokenInterceptorTest.continuesWithUserWhenTtlRefreshFails`；演练 3 中无 500 | 通过 |
+| F4 | `bash -n`；演练 3 按此执行 | `bash -n` 通过；演练 3 使用了 `--prefetch-tokens` | 通过 |
+| F5 | 两个序列预注册为 0；首条毒消息触发告警 | `SeckillConsumerMetricsTest.deadLetterCountersExistAtZeroBeforeAnyDeadLetters`；重启后首条毒消息即触发 `SeckillOrderDeadLettered` | 通过 |
+| F6 | 第 1 次投递不计数；垃圾 DLT 记录不误报 | `SeckillConsumerMetricsTest.dltRetriesCountTheUnwrappedExceptionWithoutCountingDeadLetters`；现场注入垃圾记录后没有出现重试序列 | 通过 |
+| F7 | `promtool test rules` | SUCCESS；变异检查（阈值改成 500）后用例失败 | 通过 |
+| F8 | 控制器与服务测试；现场返回 `ABORTED` 并触发告警 | `SeckillManualReviewControllerTest`（5 个）；`SeckillOrderReconciliationServiceTest.alreadyRunningWhenRecoveryGateIsNotAcquired` 等；演练 5 | 通过 |
+| F9 | 403/404 保留，其它异常行为不变；现场错误令牌返回 403 | `WebExceptionAdviceTest`（3 个）；现场 403、401、404 | 通过 |
+
 ## 告警验证
 
 | 告警 | 现场触发 | 规则单元测试 | 触发方式 |
