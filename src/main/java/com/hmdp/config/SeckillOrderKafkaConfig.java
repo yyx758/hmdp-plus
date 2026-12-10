@@ -37,7 +37,7 @@ public class SeckillOrderKafkaConfig {
     @Bean
     public NewTopic seckillOrderTopic(
             @Value("${hmdp.kafka.seckill-order.topic}") String topic,
-            @Value("${hmdp.kafka.seckill-order.partitions:6}") int partitions,
+            @Value("${hmdp.kafka.seckill-order.partitions:12}") int partitions,
             @Value("${hmdp.kafka.seckill-order.replicas:3}") int replicas,
             @Value("${hmdp.kafka.seckill-order.min-in-sync-replicas:2}") int minIsr) {
         return buildTopic(topic, partitions, replicas, minIsr);
@@ -46,7 +46,7 @@ public class SeckillOrderKafkaConfig {
     @Bean
     public NewTopic seckillOrderDltTopic(
             @Value("${hmdp.kafka.seckill-order.dlt-topic}") String topic,
-            @Value("${hmdp.kafka.seckill-order.partitions:6}") int partitions,
+            @Value("${hmdp.kafka.seckill-order.partitions:12}") int partitions,
             @Value("${hmdp.kafka.seckill-order.replicas:3}") int replicas,
             @Value("${hmdp.kafka.seckill-order.min-in-sync-replicas:2}") int minIsr) {
         return buildTopic(topic, partitions, replicas, minIsr);

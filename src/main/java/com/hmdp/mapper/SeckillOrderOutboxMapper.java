@@ -134,8 +134,8 @@ public interface SeckillOrderOutboxMapper extends BaseMapper<SeckillOrderOutboxE
             @Param("ids") List<Long> ids, @Param("owner") String owner);
 
     @Update({"<script>",
-            "UPDATE tb_seckill_order_outbox SET status = 'SENT', sent_time = NOW(), ",
-            "next_retry_time = #{nextCheckTime}, updated_time = NOW(), last_error = NULL, ",
+            "UPDATE tb_seckill_order_outbox SET retry_count = retry_count + IF(status = 'SENT', 1, 0), ",
+            "status = 'SENT', sent_time = NOW(), next_retry_time = #{nextCheckTime}, updated_time = NOW(), last_error = NULL, ",
             "relay_owner = NULL, relay_lease_until = NULL WHERE relay_owner = #{owner} AND id IN ",
             "<foreach collection='ids' item='id' open='(' separator=',' close=')'>#{id}</foreach> ",
             "AND status IN ('PENDING', 'SENT')",
@@ -143,6 +143,26 @@ public interface SeckillOrderOutboxMapper extends BaseMapper<SeckillOrderOutboxE
     int markSentBatch(@Param("ids") List<Long> ids,
                       @Param("owner") String owner,
                       @Param("nextCheckTime") LocalDateTime nextCheckTime);
+
+    @Update({"<script>",
+            "UPDATE tb_seckill_order_outbox SET next_retry_time = #{nextRetryTime}, ",
+            "updated_time = NOW(), relay_owner = NULL, relay_lease_until = NULL ",
+            "WHERE relay_owner = #{owner} AND status = 'SENT' AND id IN ",
+            "<foreach collection='ids' item='id' open='(' separator=',' close=')'>#{id}</foreach>",
+            "</script>"})
+    int deferSentBatch(@Param("ids") List<Long> ids, @Param("owner") String owner,
+                       @Param("nextRetryTime") LocalDateTime nextRetryTime);
+
+    @Update({"<script>",
+            "UPDATE tb_seckill_order_outbox SET status = 'MANUAL_REVIEW', ",
+            "last_error = 'resend attempts exhausted', updated_time = NOW(), ",
+            "relay_owner = NULL, relay_lease_until = NULL, ",
+            "review_owner = COALESCE(review_owner, 'seckill-ops'), ",
+            "review_deadline = COALESCE(review_deadline, DATE_ADD(NOW(), INTERVAL 1 HOUR)) ",
+            "WHERE relay_owner = #{owner} AND status = 'SENT' AND id IN ",
+            "<foreach collection='ids' item='id' open='(' separator=',' close=')'>#{id}</foreach>",
+            "</script>"})
+    int markResendExhaustedBatch(@Param("ids") List<Long> ids, @Param("owner") String owner);
 
     @Update({"<script>",
             "UPDATE tb_seckill_order_outbox SET retry_count = retry_count + 1, ",

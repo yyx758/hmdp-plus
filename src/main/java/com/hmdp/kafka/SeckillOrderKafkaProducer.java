@@ -24,6 +24,6 @@ public class SeckillOrderKafkaProducer {
 
     public CompletableFuture<SendResult<String, SeckillOrderMessage>> send(
             SeckillOrderMessage message) {
-        return kafkaTemplate.send(topic, String.valueOf(message.getVoucherId()), message);
+        return kafkaTemplate.send(topic, String.valueOf(message.getOrderId()), message);
     }
 }

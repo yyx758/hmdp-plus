@@ -47,6 +47,14 @@ groups:
         annotations:
           summary: "秒杀订单 Outbox 最早一条消息已等待 {{ $value }} 秒，投递或消费跟不上"
 
+      - alert: SeckillOutboxResendSuppressed
+        expr: increase(seckill_outbox_resend_suppressed_total[10m]) > 0
+        for: 10m
+        labels: { severity: warning }
+        annotations:
+          summary: "秒杀订单 Outbox 重投因消费积压持续受到抑制"
+          description: "最近 10 分钟持续出现重投抑制，请检查秒杀订单消费组积压及消费能力。"
+
       - alert: SeckillOutboxManualReview
         expr: max(seckill_outbox_backlog{status="MANUAL_REVIEW"}) > 0
         for: 1m

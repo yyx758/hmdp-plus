@@ -12,7 +12,7 @@ import org.springframework.transaction.annotation.Transactional;
 import jakarta.annotation.Resource;
 import java.util.ArrayList;
 import java.util.Collections;
-import java.util.LinkedHashMap;
+import java.util.TreeMap;
 import java.util.List;
 import java.util.Map;
 
@@ -36,7 +36,7 @@ public class VoucherOrderPersistenceServiceImpl implements IVoucherOrderPersiste
         }
 
         // 按券分组后，每种券只执行一次批量插入和一次库存扣减，避免逐单争抢同一库存行。
-        Map<Long, List<VoucherOrder>> ordersByVoucher = new LinkedHashMap<>();
+        Map<Long, List<VoucherOrder>> ordersByVoucher = new TreeMap<>();
         for (VoucherOrder voucherOrder : voucherOrders) {
             validateOrder(voucherOrder);
             ordersByVoucher.computeIfAbsent(voucherOrder.getVoucherId(), ignored -> new ArrayList<>())

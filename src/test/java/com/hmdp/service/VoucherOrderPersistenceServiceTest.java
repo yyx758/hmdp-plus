@@ -45,6 +45,19 @@ class VoucherOrderPersistenceServiceTest {
     }
 
     @Test
+    void locksStockRowsInAscendingVoucherOrder() {
+        Mockito.when(voucherOrderMapper.batchInsertIgnore(Mockito.anyList())).thenReturn(1);
+        Mockito.when(voucherOrderMapper.decrementStock(Mockito.anyLong(), Mockito.eq(1))).thenReturn(1);
+        persistenceService.createVoucherOrders(Arrays.asList(
+                order(1, 1).setVoucherId(9L), order(2, 2).setVoucherId(2L),
+                order(3, 3).setVoucherId(5L)));
+        org.mockito.InOrder inOrder = Mockito.inOrder(voucherOrderMapper);
+        inOrder.verify(voucherOrderMapper).decrementStock(2L, 1);
+        inOrder.verify(voucherOrderMapper).decrementStock(5L, 1);
+        inOrder.verify(voucherOrderMapper).decrementStock(9L, 1);
+    }
+
+    @Test
     void doesNotDecrementStockWhenWholeBatchWasAlreadyPersisted() {
         VoucherOrder order = order(1001L, 7L);
         Mockito.when(voucherOrderMapper.batchInsertIgnore(Mockito.anyList())).thenReturn(0);

@@ -1,6 +1,9 @@
 package com.hmdp.kafka.outbox;
 
 import com.hmdp.kafka.SeckillOrderKafkaProducer;
+import com.hmdp.kafka.SeckillOrderConsumerLagMonitor;
+import io.micrometer.core.instrument.simple.SimpleMeterRegistry;
+import java.util.OptionalLong;
 import com.hmdp.mapper.SeckillOrderOutboxMapper;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
@@ -21,14 +24,19 @@ class SeckillOrderOutboxRelayTest {
     private SeckillOrderKafkaProducer producer;
     private SeckillOrderOutboxRelay relay;
     private SeckillOrderOutboxClaimService claimService;
+    private SeckillOrderConsumerLagMonitor lagMonitor;
+    private SimpleMeterRegistry registry;
 
     @BeforeEach
     void setUp() {
         mapper = Mockito.mock(SeckillOrderOutboxMapper.class);
         producer = Mockito.mock(SeckillOrderKafkaProducer.class);
         claimService = Mockito.mock(SeckillOrderOutboxClaimService.class);
+        lagMonitor = Mockito.mock(SeckillOrderConsumerLagMonitor.class);
+        registry = new SimpleMeterRegistry();
+        Mockito.when(lagMonitor.currentLag()).thenReturn(OptionalLong.empty());
         relay = new SeckillOrderOutboxRelay(
-                mapper, producer, claimService, 100, 1, 30, 60, 1, 60);
+                mapper, producer, claimService, lagMonitor, registry, 10, 20, 100, 1, 30, 60, 1, 60);
     }
 
     @Test
@@ -90,6 +98,35 @@ class SeckillOrderOutboxRelayTest {
 
         Mockito.verify(mapper, Mockito.times(2)).markSentBatch(
                 eq(Collections.singletonList(9L)), any(), any(LocalDateTime.class));
+    }
+
+    @Test
+    void suppressesOnlySentRowsWhenLagIsHigh() {
+        Mockito.when(lagMonitor.currentLag()).thenReturn(OptionalLong.of(11));
+        Mockito.when(mapper.deferSentBatch(any(), any(), any())).thenReturn(1);
+        Mockito.when(producer.send(any())).thenReturn(successfulFuture());
+        relay.dispatchBatch(Arrays.asList(event(1, 1001).setStatus("SENT"), event(2, 1002)));
+        Mockito.verify(producer, Mockito.times(1)).send(any());
+        Mockito.verify(mapper).deferSentBatch(eq(Collections.singletonList(1L)), any(), any());
+        org.junit.jupiter.api.Assertions.assertEquals(1.0,
+                registry.counter("seckill.outbox.resend_suppressed").count());
+    }
+
+    @Test
+    void movesExhaustedSentRowsToReviewEvenDuringHighLag() {
+        Mockito.when(lagMonitor.currentLag()).thenReturn(OptionalLong.of(11));
+        relay.dispatch(event(1, 1001).setStatus("SENT").setRetryCount(20));
+        Mockito.verify(mapper).markResendExhaustedBatch(eq(Collections.singletonList(1L)), any());
+        Mockito.verifyNoInteractions(producer);
+        Mockito.verify(mapper, Mockito.never()).deferSentBatch(any(), any(), any());
+    }
+
+    @Test
+    void resendsBelowLimitWhenLagIsUnknown() {
+        Mockito.when(producer.send(any())).thenReturn(successfulFuture());
+        relay.dispatch(event(1, 1001).setStatus("SENT").setRetryCount(19));
+        Mockito.verify(producer).send(any());
+        Mockito.verify(mapper).markSentBatch(eq(Collections.singletonList(1L)), any(), any());
     }
 
     private CompletableFuture successfulFuture() {

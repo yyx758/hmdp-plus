@@ -97,7 +97,7 @@ hmdp:
       dlt-topic: ${HMDP_SECKILL_ORDER_DLT_TOPIC:hmdp.seckill-order.v1.DLT}
       consumer-group: ${HMDP_SECKILL_ORDER_CONSUMER_GROUP:${spring.application.name}-seckill-order}
       dlt-consumer-group: ${HMDP_SECKILL_ORDER_DLT_CONSUMER_GROUP:${spring.application.name}-seckill-order-dlt}
-      partitions: ${HMDP_SECKILL_ORDER_PARTITIONS:6}
+      partitions: ${HMDP_SECKILL_ORDER_PARTITIONS:12}
       replicas: ${HMDP_SECKILL_ORDER_REPLICAS:3}
       min-in-sync-replicas: ${HMDP_SECKILL_ORDER_MIN_IN_SYNC_REPLICAS:2}
       consumer-concurrency: ${HMDP_SECKILL_ORDER_CONSUMER_CONCURRENCY:6}
@@ -121,7 +121,10 @@ hmdp:
         accept-writer-count: ${HMDP_SECKILL_ORDER_OUTBOX_ACCEPT_WRITER_COUNT:1}
         send-timeout-seconds: ${HMDP_SECKILL_ORDER_OUTBOX_SEND_TIMEOUT_SECONDS:10}
         relay-lease-seconds: ${HMDP_SECKILL_ORDER_OUTBOX_RELAY_LEASE_SECONDS:30}
-        sent-recheck-seconds: ${HMDP_SECKILL_ORDER_OUTBOX_SENT_RECHECK_SECONDS:60}
+        sent-recheck-seconds: ${HMDP_SECKILL_ORDER_OUTBOX_SENT_RECHECK_SECONDS:300}
+        lag-refresh-ms: ${HMDP_SECKILL_ORDER_OUTBOX_LAG_REFRESH_MS:10000}
+        resend-max-lag: ${HMDP_SECKILL_ORDER_OUTBOX_RESEND_MAX_LAG:10000}
+        resend-max-attempts: ${HMDP_SECKILL_ORDER_OUTBOX_RESEND_MAX_ATTEMPTS:20}
         initial-backoff-seconds: ${HMDP_SECKILL_ORDER_OUTBOX_INITIAL_BACKOFF_SECONDS:1}
         max-backoff-seconds: ${HMDP_SECKILL_ORDER_OUTBOX_MAX_BACKOFF_SECONDS:300}
       handoff:

@@ -1,6 +1,9 @@
 package com.hmdp.kafka.outbox;
 
 import com.hmdp.kafka.SeckillOrderKafkaProducer;
+import com.hmdp.kafka.SeckillOrderConsumerLagMonitor;
+import io.micrometer.core.instrument.Counter;
+import io.micrometer.core.instrument.MeterRegistry;
 import com.hmdp.kafka.message.SeckillOrderMessage;
 import com.hmdp.mapper.SeckillOrderOutboxMapper;
 import lombok.extern.slf4j.Slf4j;
@@ -15,6 +18,7 @@ import java.util.Collections;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
+import java.util.OptionalLong;
 import java.util.UUID;
 import java.util.concurrent.ExecutionException;
 import java.util.concurrent.TimeoutException;
@@ -39,6 +43,10 @@ public class SeckillOrderOutboxRelay {
     private final SeckillOrderOutboxMapper outboxMapper;
     private final SeckillOrderKafkaProducer producer;
     private final SeckillOrderOutboxClaimService claimService;
+    private final SeckillOrderConsumerLagMonitor lagMonitor;
+    private final Counter resendSuppressed;
+    private final long resendMaxLag;
+    private final int resendMaxAttempts;
     private final String relayOwner = UUID.randomUUID().toString();
     private final int batchSize;
     private final long sendTimeoutSeconds;
@@ -51,12 +59,16 @@ public class SeckillOrderOutboxRelay {
             SeckillOrderOutboxMapper outboxMapper,
             SeckillOrderKafkaProducer producer,
             SeckillOrderOutboxClaimService claimService,
+            SeckillOrderConsumerLagMonitor lagMonitor,
+            MeterRegistry meterRegistry,
+            @Value("${hmdp.kafka.seckill-order.outbox.resend-max-lag:10000}") long resendMaxLag,
+            @Value("${hmdp.kafka.seckill-order.outbox.resend-max-attempts:20}") int resendMaxAttempts,
             @Value("${hmdp.kafka.seckill-order.outbox.batch-size:100}") int batchSize,
             @Value("${hmdp.kafka.seckill-order.outbox.send-timeout-seconds:10}")
             long sendTimeoutSeconds,
             @Value("${hmdp.kafka.seckill-order.outbox.relay-lease-seconds:30}")
             long relayLeaseSeconds,
-            @Value("${hmdp.kafka.seckill-order.outbox.sent-recheck-seconds:60}")
+            @Value("${hmdp.kafka.seckill-order.outbox.sent-recheck-seconds:300}")
             long sentRecheckSeconds,
             @Value("${hmdp.kafka.seckill-order.outbox.initial-backoff-seconds:1}")
             long initialBackoffSeconds,
@@ -65,6 +77,10 @@ public class SeckillOrderOutboxRelay {
         this.outboxMapper = outboxMapper;
         this.producer = producer;
         this.claimService = claimService;
+        this.lagMonitor = lagMonitor;
+        this.resendSuppressed = meterRegistry.counter("seckill.outbox.resend_suppressed");
+        this.resendMaxLag = resendMaxLag;
+        this.resendMaxAttempts = resendMaxAttempts;
         this.batchSize = batchSize;
         this.sendTimeoutSeconds = sendTimeoutSeconds;
         this.relayLeaseSeconds = relayLeaseSeconds;
@@ -92,12 +108,36 @@ public class SeckillOrderOutboxRelay {
 
     void dispatchBatch(List<SeckillOrderOutboxEvent> events) {
         List<PendingSend> pending = new ArrayList<>(events.size());
+        List<Long> exhausted = new ArrayList<>();
+        List<Long> suppressed = new ArrayList<>();
+        OptionalLong lag = lagMonitor.currentLag();
+        boolean suppressResends = lag.isPresent() && lag.getAsLong() > resendMaxLag;
         for (SeckillOrderOutboxEvent event : events) {
+            if (SeckillOrderOutboxEvent.STATUS_SENT.equals(event.getStatus())) {
+                int retries = event.getRetryCount() == null ? 0 : event.getRetryCount();
+                if (retries >= resendMaxAttempts) {
+                    exhausted.add(event.getId());
+                    continue;
+                }
+                if (suppressResends) {
+                    suppressed.add(event.getId());
+                    continue;
+                }
+            }
             try {
                 pending.add(new PendingSend(event, producer.send(toMessage(event))));
             } catch (RuntimeException e) {
                 pending.add(new PendingSend(event, e));
             }
+        }
+
+        if (!exhausted.isEmpty()) {
+            outboxMapper.markResendExhaustedBatch(exhausted, relayOwner);
+        }
+        if (!suppressed.isEmpty()) {
+            int deferred = outboxMapper.deferSentBatch(suppressed, relayOwner,
+                    LocalDateTime.now().plusSeconds(sentRecheckSeconds));
+            resendSuppressed.increment(deferred);
         }
 
         long deadlineNanos = System.nanoTime() + TimeUnit.SECONDS.toNanos(sendTimeoutSeconds);
