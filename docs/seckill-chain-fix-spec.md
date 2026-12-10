@@ -413,7 +413,7 @@ public void onMessage(List<ConsumerRecord<String, SeckillOrderMessage>> records,
 
 | 步骤 | 内容 | 验收标准 |
 | --- | --- | --- |
-| 5.1 A1 | `SeckillOrderReconciliationService.reconcileVoucher(voucherId)` 按 5.2 节 6 步重写：设置闸门 → 等待 `relay:paused`（最多 30 s，超时放弃、释放闸门、ERROR 日志并计数 `seckill.reconcile.aborted`）→ REPEATABLE READ 只读事务读取库存、未落库 Outbox、有效订单用户 → 读 Handoff 扣除已有 Outbox 的成员 → 计算 `expectedStock` 并调用 `seckill_rebuild.lua` → 删除闸门（`finally`）。入参只收 voucherId | 集成测试“并发对账”：消费者持续落库时执行重建，结束后 Redis 库存 = MySQL 库存 − 未落库数，购买集合 = 有效订单用户 ∪ 未落库用户 |
+| 5.1 A1 | `SeckillOrderReconciliationService.reconcileVoucher(voucherId)` 按 5.2 节 6 步重写：先删除残留的 `relay:paused`（避免把上一次的确认当成本次的），再设置闸门 → 等待新的 `relay:paused`（最多 30 s，超时放弃、释放闸门、ERROR 日志并计数 `seckill.reconcile.aborted`）→ REPEATABLE READ 只读事务读取库存、未落库 Outbox、有效订单用户 → 读 Handoff 扣除已有 Outbox 的成员 → 计算 `expectedStock` 并调用 `seckill_rebuild.lua` → 删除闸门（`finally`）。入参只收 voucherId | 集成测试“并发对账”：消费者持续落库时执行重建，结束后 Redis 库存 = MySQL 库存 − 未落库数，购买集合 = 有效订单用户 ∪ 未落库用户 |
 | 5.2 A2 推迟 | `SeckillInventoryAuditService.auditVoucher` 只看本券的 `accepted:audit` 与 `handoff`；连续被推迟次数按券记在内存，达到 3 次打 ERROR；Gauge `seckill.audit.deferred{voucherId}` 暴露当前连续推迟次数，审计成功后归零 | 单元测试“审计隔离”：A 券有卡单时 B 券照常审计；A 券第 3 次推迟时 ERROR 且 gauge = 3 |
 | 5.3 A2 比较 | 购买集合先比 `SCARD` 与 MySQL 有效订单数；不一致时 `SSCAN COUNT 500` 分批找差异，不再 `SMEMBERS` | 单元测试：数量一致时不调用 SSCAN；不一致时找出差异 |
 | 5.4 告警 | 规则文件新增 `SeckillAuditDeferred`：`max(seckill_audit_deferred) >= 3` | `promtool check rules` 通过 |
