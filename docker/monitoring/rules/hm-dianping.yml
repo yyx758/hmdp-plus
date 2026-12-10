@@ -110,6 +110,14 @@ groups:
         annotations:
           summary: "有秒杀订单消息进入 DLT（reason={{ $labels.reason }}），对应订单将进入人工核对"
 
+      - alert: SeckillDeadLetterRetrying
+        expr: sum(increase(seckill_dlt_retries_total[10m])) > 0
+        for: 0m
+        labels: { severity: critical }
+        annotations:
+          summary: "DLT 消息正在原地重试，需要人工处理"
+          description: "可能缺少 Outbox 记录或存在身份冲突；请根据日志中的分区和 offset 定位消息并人工处理。"
+
       - alert: SeckillDeadLetterUnrecoverable
         expr: sum(increase(seckill_dlt_unrecoverable_total[5m])) > 0
         for: 0m

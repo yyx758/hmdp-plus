@@ -4,6 +4,11 @@ import com.hmdp.entity.Shop;
 import com.hmdp.service.impl.ShopServiceImpl;
 import com.hmdp.utils.CacheClient;
 import com.hmdp.utils.RedisIdWorker;
+import com.hmdp.kafka.outbox.SeckillOrderOutboxRelay;
+import com.hmdp.kafka.outbox.SeckillOrderHandoffRelay;
+import com.hmdp.kafka.outbox.ShopCacheInvalidationOutboxRelay;
+import com.hmdp.kafka.outbox.SeckillVoucherLocalCacheInvalidationOutboxRelay;
+import org.springframework.test.context.bean.override.mockito.MockitoBean;
 import org.junit.jupiter.api.Test;
 import org.springframework.boot.test.context.SpringBootTest;
 import org.springframework.data.geo.Point;
@@ -24,7 +29,8 @@ import java.util.stream.Collectors;
 import static com.hmdp.utils.RedisConstants.CACHE_SHOP_KEY;
 import static com.hmdp.utils.RedisConstants.SHOP_GEO_KEY;
 
-@SpringBootTest
+@SpringBootTest(properties = "hmdp.kafka.listeners.auto-startup=false")
+@MockitoBean(types = {SeckillOrderOutboxRelay.class, SeckillOrderHandoffRelay.class, ShopCacheInvalidationOutboxRelay.class, SeckillVoucherLocalCacheInvalidationOutboxRelay.class})
 @DirtiesContext(classMode = DirtiesContext.ClassMode.AFTER_CLASS)
 class HmDianPingApplicationTests {
 

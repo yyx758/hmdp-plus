@@ -426,3 +426,17 @@ public void onMessage(List<ConsumerRecord<String, SeckillOrderMessage>> records,
 2. **主节点故障**（阶段 4）：下单压测中 `docker compose kill redis-node-1`。通过：返回 `PROCESSING` 的订单全部最终落库或 `MANUAL_REVIEW`；切主期间只出现 `UNKNOWN` 或失败。
 3. **无副本拒写**（阶段 4）：停掉两个副本后下单。通过：返回“结果未确认”，Redis 库存不变。演练后恢复副本。
 4. **积压重投抑制**（阶段 3）：已由集成测试覆盖，演练中观察 `SeckillOutboxResendSuppressed` 告警。
+
+### 演练中发现的补充修复
+
+全部阶段合入后的演练暴露了以下问题，作为补充修复一并交付（分支 `feat/seckill-reconcile-audit`）：
+
+| 步骤 | 问题 | 修复 | 验收标准 |
+| --- | --- | --- | --- |
+| F1 | DLT 消费者原地无限重试时没有任何指标或告警（3.4 节要求“原地重试并告警”），DLT 分区卡住只能从 INFO 日志看出 | DLT 工厂的 `DefaultErrorHandler` 挂重试监听器，计数 `seckill.dlt.retries{exception}`；告警 `SeckillDeadLetterRetrying`：`sum(increase(seckill_dlt_retries_total[10m])) > 0` | 单元测试；`promtool check rules` 通过；演练中触发 |
+| F2 | 启动完整上下文的集成测试会消费 dev 环境的真实主 topic（`SeckillOrderOutboxMapperBatchIntegrationTest` 用独立消费组从头消费，把已清理券的旧消息打进 DLT，且该测试消费组在主 topic 上留下 19 万积压，使 `KafkaConsumerLagHigh` 持续误报；另两个全上下文测试与 dev 应用共用消费组抢分区） | 三个秒杀/缓存失效监听工厂读取 `hmdp.kafka.listeners.auto-startup`（默认 true）设置 `autoStartup`；全上下文测试将其设为 false | 全量测试后主 topic 与 DLT 的 dev 消费组 offset 不受测试影响 |
+| F3 | `RefreshTokenInterceptor` 每次请求都 `EXPIRE` 登录态；Redis 因 `min-replicas-to-write` 拒写时，所有登录请求 500，影响面超出“秒杀暂停” | TTL 刷新改为尽力而为：捕获 Redis 写异常，限频 WARN 后继续处理请求（读取登录态失败仍按未登录处理） | 单元测试：`EXPIRE` 抛异常时请求继续且用户已设置 |
+| F4 | 演练 3 需要在停副本前拿到资格令牌，否则请求在签发令牌时就失败，无法验证下单路径 | 演练脚本增加 `--prefetch-tokens`：故障注入前为全部用户签发资格令牌 | `bash -n` 通过；演练 3 按此执行 |
+| F5 | `seckill.consumer.dlt{reason}` 按需注册，首次出现时值已是 1，Prometheus 的 `increase()` 看不到这次增长，重启后第一条进 DLT 的消息不会触发 `SeckillOrderDeadLettered` | 启动时以 0 预注册 `reason=poison` 与 `reason=permanent` 两个序列（`seckill.dlt.unrecoverable` 已是预注册的） | 单元测试：未发生任何 DLT 时两个序列已存在且为 0；演练中首条毒消息即触发告警 |
+
+另记录一条演练结论（不改代码）：`docker compose pause mysql` 冻结进程但不断开 TCP 连接，消费者的 JDBC 调用会挂起而不是抛异常，重试路径不会被触发；因此“数据库中断”演练同时执行 `pause`（挂起）与 `stop`（连接拒绝）两种变体。

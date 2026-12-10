@@ -2,6 +2,11 @@ package com.hmdp;
 
 import lombok.extern.slf4j.Slf4j;
 import org.junit.jupiter.api.BeforeEach;
+import com.hmdp.kafka.outbox.SeckillOrderOutboxRelay;
+import com.hmdp.kafka.outbox.SeckillOrderHandoffRelay;
+import com.hmdp.kafka.outbox.ShopCacheInvalidationOutboxRelay;
+import com.hmdp.kafka.outbox.SeckillVoucherLocalCacheInvalidationOutboxRelay;
+import org.springframework.test.context.bean.override.mockito.MockitoBean;
 import org.junit.jupiter.api.Test;
 import org.redisson.api.RLock;
 import org.redisson.api.RedissonClient;
@@ -12,7 +17,8 @@ import jakarta.annotation.Resource;
 import java.util.concurrent.TimeUnit;
 
 @Slf4j
-@SpringBootTest
+@SpringBootTest(properties = "hmdp.kafka.listeners.auto-startup=false")
+@MockitoBean(types = {SeckillOrderOutboxRelay.class, SeckillOrderHandoffRelay.class, ShopCacheInvalidationOutboxRelay.class, SeckillVoucherLocalCacheInvalidationOutboxRelay.class})
 @DirtiesContext(classMode = DirtiesContext.ClassMode.AFTER_CLASS)
 class RedissonTest {
 

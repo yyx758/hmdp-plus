@@ -3,6 +3,8 @@ package com.hmdp.utils;
 import cn.hutool.core.bean.BeanUtil;
 import cn.hutool.core.util.StrUtil;
 import com.hmdp.dto.UserDTO;
+import lombok.extern.slf4j.Slf4j;
+import org.springframework.dao.DataAccessException;
 import org.springframework.data.redis.core.StringRedisTemplate;
 import org.springframework.web.servlet.HandlerInterceptor;
 
@@ -10,11 +12,16 @@ import jakarta.servlet.http.HttpServletRequest;
 import jakarta.servlet.http.HttpServletResponse;
 import java.util.Map;
 import java.util.concurrent.TimeUnit;
+import java.util.concurrent.atomic.AtomicLong;
 
 import static com.hmdp.utils.RedisConstants.LOGIN_USER_KEY;
 import static com.hmdp.utils.RedisConstants.LOGIN_USER_TTL;
 
+@Slf4j
 public class RefreshTokenInterceptor implements HandlerInterceptor {
+
+    private static final long WARN_INTERVAL_NANOS = TimeUnit.SECONDS.toNanos(10);
+    private final AtomicLong nextWarnNanos = new AtomicLong();
 
     private StringRedisTemplate stringRedisTemplate;
 
@@ -41,7 +48,16 @@ public class RefreshTokenInterceptor implements HandlerInterceptor {
         // 6.存在，保存用户信息到 ThreadLocal
         UserHolder.saveUser(userDTO);
         // 7.刷新token有效期
-        stringRedisTemplate.expire(key, LOGIN_USER_TTL, TimeUnit.MINUTES);
+        try {
+            stringRedisTemplate.expire(key, LOGIN_USER_TTL, TimeUnit.MINUTES);
+        } catch (DataAccessException ex) {
+            long now = System.nanoTime();
+            long next = nextWarnNanos.get();
+            if ((next == 0 || now - next >= 0)
+                    && nextWarnNanos.compareAndSet(next, now + WARN_INTERVAL_NANOS)) {
+                log.warn("Unable to refresh login token TTL; continuing request", ex);
+            }
+        }
         // 8.放行
         return true;
     }

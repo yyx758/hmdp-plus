@@ -3,6 +3,7 @@ package com.hmdp.metrics;
 import io.micrometer.core.instrument.Counter;
 import io.micrometer.core.instrument.MeterRegistry;
 import org.apache.kafka.clients.consumer.ConsumerRecord;
+import lombok.extern.slf4j.Slf4j;
 import org.springframework.kafka.KafkaException;
 import org.springframework.kafka.listener.RetryListener;
 import org.springframework.kafka.support.serializer.DeserializationException;
@@ -20,6 +21,7 @@ import java.util.concurrent.ConcurrentHashMap;
  *     <li>{@code seckill.dlt.unrecoverable}：DLT 中无法识别订单、只能记日志后跳过的消息数。</li>
  * </ul>
  */
+@Slf4j
 @Component
 public class SeckillConsumerMetrics {
 
@@ -28,11 +30,14 @@ public class SeckillConsumerMetrics {
 
     private final MeterRegistry registry;
     private final Map<String, Counter> retryCounters = new ConcurrentHashMap<>();
+    private final Map<String, Counter> dltRetryCounters = new ConcurrentHashMap<>();
     private final Map<String, Counter> deadLetterCounters = new ConcurrentHashMap<>();
     private final Counter unrecoverable;
 
     public SeckillConsumerMetrics(MeterRegistry registry) {
         this.registry = registry;
+        deadLetterCounters.put(REASON_POISON, deadLetterCounter(REASON_POISON));
+        deadLetterCounters.put(REASON_PERMANENT, deadLetterCounter(REASON_PERMANENT));
         this.unrecoverable = Counter.builder("seckill.dlt.unrecoverable")
                 .description("DLT 中无法识别订单的消息")
                 .register(registry);
@@ -47,13 +52,32 @@ public class SeckillConsumerMetrics {
                 .increment();
     }
 
+    public RetryListener dltRetryListener() {
+        return new RetryListener() {
+            @Override
+            public void failedDelivery(ConsumerRecord<?, ?> record, Exception ex, int deliveryAttempt) {
+                String name = rootCause(ex).getClass().getSimpleName();
+                log.warn("Retrying seckill DLT record in place, topic={}, partition={}, offset={}, exception={}, attempt={}",
+                        record.topic(), record.partition(), record.offset(), name, deliveryAttempt);
+                dltRetryCounters.computeIfAbsent(name, n -> Counter.builder("seckill.dlt.retries")
+                                .description("DLT records retried in place")
+                                .tag("exception", n)
+                                .register(registry))
+                        .increment();
+            }
+        };
+    }
+
     public void recordDeadLetter(Exception exception) {
         String reason = isPoison(exception) ? REASON_POISON : REASON_PERMANENT;
-        deadLetterCounters.computeIfAbsent(reason, r -> Counter.builder("seckill.consumer.dlt")
+        deadLetterCounters.get(reason).increment();
+    }
+
+    private Counter deadLetterCounter(String reason) {
+        return Counter.builder("seckill.consumer.dlt")
                         .description("进入死信队列的秒杀订单消息")
-                        .tag("reason", r)
-                        .register(registry))
-                .increment();
+                        .tag("reason", reason)
+                        .register(registry);
     }
 
     public void recordUnrecoverable() {

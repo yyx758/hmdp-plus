@@ -88,7 +88,8 @@ public class SeckillOrderKafkaConfig {
                     long maxBackoffMs,
                     @Value("${hmdp.kafka.seckill-order.consumer-max-poll-records:100}")
                     int maxPollRecords,
-                    @Value("${hmdp.kafka.seckill-order.consumer-concurrency:6}") int concurrency) {
+                    @Value("${hmdp.kafka.seckill-order.consumer-concurrency:6}") int concurrency,
+                    @Value("${hmdp.kafka.listeners.auto-startup:true}") boolean autoStartup) {
         SynchronousDeadLetterPublishingRecoverer recoverer =
                 new SynchronousDeadLetterPublishingRecoverer(
                         KafkaDeadLetterConfig.deadLetterTemplates(bytesTemplate, kafkaTemplate),
@@ -106,6 +107,7 @@ public class SeckillOrderKafkaConfig {
         factory.setBatchListener(true);
         factory.setCommonErrorHandler(errorHandler);
         factory.setConcurrency(concurrency);
+        factory.setAutoStartup(autoStartup);
         factory.getContainerProperties().setAckMode(ContainerProperties.AckMode.MANUAL);
         return factory;
     }
@@ -121,6 +123,7 @@ public class SeckillOrderKafkaConfig {
             seckillOrderDltListenerContainerFactory(
                     KafkaProperties kafkaProperties,
                     SeckillDeadLetterInspector deadLetterInspector,
+                    SeckillConsumerMetrics metrics,
                     @Value("${hmdp.kafka.seckill-order.retry-initial-backoff-ms:1000}")
                     long initialBackoffMs,
                     @Value("${hmdp.kafka.seckill-order.retry-backoff-multiplier:2.0}")
@@ -128,18 +131,21 @@ public class SeckillOrderKafkaConfig {
                     @Value("${hmdp.kafka.seckill-order.dlt-retry-max-backoff-ms:30000}")
                     long maxBackoffMs,
                     @Value("${hmdp.kafka.seckill-order.dlt-consumer-concurrency:1}")
-                    int concurrency) {
+                    int concurrency,
+                    @Value("${hmdp.kafka.listeners.auto-startup:true}") boolean autoStartup) {
         DefaultErrorHandler errorHandler = new DefaultErrorHandler(
                 (record, exception) -> deadLetterInspector.unrecoverable(record,
                         "dead letter failed permanently: " + exception.getMessage()),
                 backOff(initialBackoffMs, backoffMultiplier, maxBackoffMs));
         errorHandler.setCommitRecovered(true);
+        errorHandler.setRetryListeners(metrics.dltRetryListener());
 
         ConcurrentKafkaListenerContainerFactory<String, SeckillOrderMessage> factory =
                 new ConcurrentKafkaListenerContainerFactory<>();
         factory.setConsumerFactory(consumerFactory(kafkaProperties, 1));
         factory.setCommonErrorHandler(errorHandler);
         factory.setConcurrency(concurrency);
+        factory.setAutoStartup(autoStartup);
         factory.getContainerProperties().setAckMode(ContainerProperties.AckMode.MANUAL_IMMEDIATE);
         return factory;
     }

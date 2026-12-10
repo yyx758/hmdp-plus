@@ -1,6 +1,11 @@
 package com.hmdp.kafka.outbox;
 
 import com.hmdp.mapper.SeckillOrderOutboxMapper;
+import com.hmdp.kafka.outbox.SeckillOrderOutboxRelay;
+import com.hmdp.kafka.outbox.SeckillOrderHandoffRelay;
+import com.hmdp.kafka.outbox.ShopCacheInvalidationOutboxRelay;
+import com.hmdp.kafka.outbox.SeckillVoucherLocalCacheInvalidationOutboxRelay;
+import org.springframework.test.context.bean.override.mockito.MockitoBean;
 import org.junit.jupiter.api.Test;
 import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.boot.test.context.SpringBootTest;
@@ -15,7 +20,8 @@ import java.util.List;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
 
-@SpringBootTest
+@SpringBootTest(properties = "hmdp.kafka.listeners.auto-startup=false")
+@MockitoBean(types = {SeckillOrderOutboxRelay.class, SeckillOrderHandoffRelay.class, ShopCacheInvalidationOutboxRelay.class, SeckillVoucherLocalCacheInvalidationOutboxRelay.class})
 @DirtiesContext(classMode = DirtiesContext.ClassMode.AFTER_CLASS)
 @Transactional
 @TestPropertySource(properties = {

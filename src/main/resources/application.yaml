@@ -92,6 +92,8 @@ hmdp:
         expected-insertions: ${HMDP_SECKILL_BLOOM_EXPECTED_INSERTIONS:100000}
         false-probability: ${HMDP_SECKILL_BLOOM_FALSE_PROBABILITY:0.01}
   kafka:
+    listeners:
+      auto-startup: ${HMDP_KAFKA_LISTENERS_AUTO_STARTUP:true}
     seckill-order:
       topic: ${HMDP_SECKILL_ORDER_TOPIC:hmdp.seckill-order.v1}
       dlt-topic: ${HMDP_SECKILL_ORDER_DLT_TOPIC:hmdp.seckill-order.v1.DLT}

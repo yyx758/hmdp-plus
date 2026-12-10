@@ -1,0 +1,5 @@
+services:
+  app:
+    environment:
+      HMDP_SECKILL_RATE_LIMIT_ENABLED: "false"
+      HMDP_SECKILL_ADAPTIVE_RATE_LIMIT_ENABLED: "false"

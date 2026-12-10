@@ -87,7 +87,8 @@ public class SeckillVoucherCacheKafkaConfig {
                     @Value("${hmdp.kafka.seckill-voucher-cache.retry-backoff-ms:1000}")
                     long retryBackoffMs,
                     @Value("${hmdp.kafka.seckill-voucher-cache.consumer-concurrency:1}")
-                    int concurrency) {
+                    int concurrency,
+                    @Value("${hmdp.kafka.listeners.auto-startup:true}") boolean autoStartup) {
         Map<String, Object> properties =
                 new HashMap<>(kafkaProperties.buildConsumerProperties());
         properties.put(ConsumerConfig.ENABLE_AUTO_COMMIT_CONFIG, false);
@@ -113,6 +114,7 @@ public class SeckillVoucherCacheKafkaConfig {
         factory.setConsumerFactory(consumerFactory);
         factory.setCommonErrorHandler(errorHandler);
         factory.setConcurrency(concurrency);
+        factory.setAutoStartup(autoStartup);
         factory.getContainerProperties().setAckMode(ContainerProperties.AckMode.MANUAL_IMMEDIATE);
         return factory;
     }
