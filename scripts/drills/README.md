@@ -39,3 +39,20 @@ bash scripts/drills/seckill-order-drill.sh -u 100 -c 20 -o docs/drills/seckill-c
 脚本等待本券 outbox 的 `PENDING`/`SENT` 清空且 handoff ZSet 为空，然后按订单 ID 核对持久订单、人工核对和 Redis 受理凭证。`UNKNOWN` 不存在允许但会计数；人工核对库存计数排除已存在的有效订单，避免重复计算。排空超时、故障命令失败、`LOST`、仅在 Redis 中的订单或库存差额会使通用结果为 FAIL。报告还包含逐用户 TSV 路径；敏感的临时令牌及响应文件应在调查结束后删除。
 
 默认清理可能在失败或超时后删除测试证据和未处理数据；调查演练时应加 `--keep`。若 Redis 或 MySQL 不可用导致清理失败，脚本会打印 runId 和 voucherId，恢复服务后按这些标识人工清理。故障注入对环境有影响，务必确认节点均已恢复。
+
+## 告警演练：积压、凭证滞留与对账放弃
+
+`compose.alerts.yaml` 叠加在 `compose.drill.yaml` 之上，用于现场触发 `SeckillOutboxResendSuppressed`、`SeckillAuditDeferred` 和 `SeckillReconcileAborted`。它关闭全部 Kafka 消费者，把 SENT 复查周期改为 30 秒，把库存审计改为每 20 秒一次，并从环境变量读取运维令牌。演练结束后必须以普通配置重建 app，否则消费者不会启动。
+
+```bash
+export HMDP_SECKILL_OPERATOR_TOKEN=$(openssl rand -hex 16)
+docker compose -p hm-dianping-dev -f compose.yaml -f scripts/drills/compose.drill.yaml -f scripts/drills/compose.alerts.yaml up -d --no-deps app
+bash load-tests/drain/seckill-drain-bench.sh -n 12000 -v <新券ID> -t 60 --keep   # 积压超过 resend-max-lag
+bash scripts/drills/seckill-order-drill.sh -u 50 -c 10 --keep --drain-timeout 20  # 未闭环凭证；该次结果预期为 FAIL
+# 模拟持有租约的实例假死，然后触发对账：预期等待 30 秒后返回 ABORTED
+redis-cli SET "seckill:{<券ID>}:handoff:lease" drill-hung-instance PX 600000
+curl -X POST -H "authorization: <演练 admin 登录态>" -H "X-Seckill-Operator-Token: $HMDP_SECKILL_OPERATOR_TOKEN" \
+  http://127.0.0.1:18081/internal/seckill-orders/vouchers/<券ID>/reconcile
+```
+
+`SeckillOutboxResendSuppressed` 需要持续 10 分钟才会触发。恢复步骤：先删除伪造的租约，再执行 `docker compose -p hm-dianping-dev -f compose.yaml up -d --no-deps app`，确认积压清零且订单无重复，最后按演练报告中的方式清理演练数据。

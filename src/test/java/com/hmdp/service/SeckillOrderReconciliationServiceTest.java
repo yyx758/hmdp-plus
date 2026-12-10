@@ -97,7 +97,7 @@ class SeckillOrderReconciliationServiceTest {
         Mockito.when(handoffService.parse(2L, "1002|8|0")).thenReturn(
                 SeckillOrderOutboxEvent.pending(1002L, 2L, 8L, false));
 
-        service.reconcileVoucher(2L);
+        assertEquals(SeckillReconcileOutcome.COMPLETED, service.reconcileVoucher(2L));
 
         List<String> values = rebuildArguments.get();
         assertEquals("seckill:{2}:stock", values.get(0));
@@ -147,9 +147,20 @@ class SeckillOrderReconciliationServiceTest {
                 eq(Collections.singletonList("seckill:{2}:recovery")), any());
     }
     @Test
+    void alreadyRunningWhenRecoveryGateIsNotAcquired() {
+        Mockito.when(values.setIfAbsent(
+                eq("seckill:{2}:recovery"), any(), eq(30L), eq(TimeUnit.SECONDS)))
+                .thenReturn(false);
+
+        assertEquals(SeckillReconcileOutcome.ALREADY_RUNNING, service.reconcileVoucher(2L));
+        Mockito.verifyNoInteractions(snapshotReader, setOperations, zsetOperations);
+        assertEquals(0.0, registry.counter("seckill.reconcile.aborted").count());
+    }
+
+    @Test
     void stalePauseIsDeletedBeforeGateAndTimeoutAborts() {
         Mockito.when(redisTemplate.hasKey("seckill:{2}:relay:paused")).thenReturn(false);
-        service.reconcileVoucher(2L);
+        assertEquals(SeckillReconcileOutcome.ABORTED, service.reconcileVoucher(2L));
         org.mockito.InOrder order = Mockito.inOrder(redisTemplate, values, zsetOperations);
         order.verify(redisTemplate).delete("seckill:{2}:relay:paused");
         order.verify(values).setIfAbsent(eq("seckill:{2}:recovery"), any(), eq(30L), eq(TimeUnit.SECONDS));
@@ -176,7 +187,7 @@ class SeckillOrderReconciliationServiceTest {
     }
 
     private void assertInactiveVoucherRebuilt() {
-        service.reconcileVoucher(2L);
+        assertEquals(SeckillReconcileOutcome.COMPLETED, service.reconcileVoucher(2L));
         Mockito.verify(redisTemplate, Mockito.never()).hasKey("seckill:{2}:relay:paused");
         Mockito.verify(snapshotReader).read(2L);
         assertNotNull(rebuildArguments.get());

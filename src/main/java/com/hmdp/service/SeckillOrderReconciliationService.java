@@ -111,7 +111,7 @@ public class SeckillOrderReconciliationService {
         }
     }
 
-    public void reconcileVoucher(Long voucherId) {
+    public SeckillReconcileOutcome reconcileVoucher(Long voucherId) {
         String token = UUID.randomUUID().toString();
         String recoveryKey = SeckillKeys.recovery(voucherId);
         String stagingOrderKey = SeckillKeys.buyers(voucherId) + ":rebuild:" + token;
@@ -119,7 +119,7 @@ public class SeckillOrderReconciliationService {
         Boolean locked = stringRedisTemplate.opsForValue().setIfAbsent(
                 recoveryKey, token, recoveryLeaseSeconds, TimeUnit.SECONDS);
         if (!Boolean.TRUE.equals(locked)) {
-            return;
+            return SeckillReconcileOutcome.ALREADY_RUNNING;
         }
         try {
             Double activeUntil = stringRedisTemplate.opsForZSet().score(
@@ -131,7 +131,7 @@ public class SeckillOrderReconciliationService {
                 stringRedisTemplate.execute(UNLOCK_SCRIPT, Collections.singletonList(recoveryKey), token);
                 aborted.increment();
                 log.error("Seckill reconciliation aborted: relay pause timed out, voucherId={}", voucherId);
-                return;
+                return SeckillReconcileOutcome.ABORTED;
             }
             SeckillReconciliationSnapshotReader.Snapshot snapshot = snapshotReader.read(voucherId);
             List<SeckillOrderOutboxEvent> unpersisted = snapshot.unpersisted();
@@ -170,6 +170,7 @@ public class SeckillOrderReconciliationService {
                     voucherId, snapshot.stock(),
                     reservedOrderIds.size() + handoffOnlyReservations,
                     expectedStock, purchasedUserIds.size());
+            return SeckillReconcileOutcome.COMPLETED;
         } catch (RuntimeException e) {
             stringRedisTemplate.delete(stagingOrderKey);
             stringRedisTemplate.execute(

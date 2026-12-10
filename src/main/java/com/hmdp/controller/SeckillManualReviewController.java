@@ -3,7 +3,10 @@ package com.hmdp.controller;
 import com.hmdp.dto.Result;
 import com.hmdp.dto.SeckillManualRetryDTO;
 import com.hmdp.service.SeckillAcceptedOrderRecoveryService;
+import com.hmdp.service.SeckillOrderReconciliationService;
+import com.hmdp.service.SeckillReconcileOutcome;
 import com.hmdp.utils.UserHolder;
+import lombok.extern.slf4j.Slf4j;
 import org.springframework.beans.factory.annotation.Value;
 import org.springframework.http.HttpStatus;
 import org.springframework.web.bind.annotation.PathVariable;
@@ -21,17 +24,32 @@ import java.security.MessageDigest;
 
 /** Disabled until an operator token is configured; also requires normal login. */
 @RestController
+@Slf4j
 @RequestMapping("/internal/seckill-orders")
 public class SeckillManualReviewController {
 
     private final SeckillAcceptedOrderRecoveryService recoveryService;
+    private final SeckillOrderReconciliationService reconciliationService;
     private final String operatorToken;
 
     public SeckillManualReviewController(
             SeckillAcceptedOrderRecoveryService recoveryService,
+            SeckillOrderReconciliationService reconciliationService,
             @Value("${hmdp.seckill.manual-review.operator-token:}") String operatorToken) {
         this.recoveryService = recoveryService;
+        this.reconciliationService = reconciliationService;
         this.operatorToken = operatorToken;
+    }
+
+    @PostMapping("/vouchers/{voucherId}/reconcile")
+    public Result reconcileVoucher(@PathVariable Long voucherId,
+                        @RequestHeader(value = "X-Seckill-Operator-Token", required = false)
+                        String suppliedToken) {
+        Long operatorUserId = requireOperator(suppliedToken);
+        SeckillReconcileOutcome outcome = reconciliationService.reconcileVoucher(voucherId);
+        log.info("Seckill reconciliation requested, operatorUserId={}, voucherId={}, outcome={}",
+                operatorUserId, voucherId, outcome);
+        return Result.ok(outcome.name());
     }
 
     @GetMapping("/manual-review")

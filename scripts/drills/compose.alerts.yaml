@@ -1,0 +1,10 @@
+# 告警演练专用覆盖（叠加在 compose.drill.yaml 之上）：制造消费积压和未落库凭证，
+# 用于现场触发 SeckillOutboxResendSuppressed、SeckillAuditDeferred、SeckillReconcileAborted。
+# 演练结束后必须去掉本文件重建 app，否则消费者不会启动。
+services:
+  app:
+    environment:
+      HMDP_KAFKA_LISTENERS_AUTO_STARTUP: "false"
+      HMDP_SECKILL_ORDER_OUTBOX_SENT_RECHECK_SECONDS: "30"
+      HMDP_SECKILL_INVENTORY_AUDIT_CRON: "*/20 * * * * ?"
+      HMDP_SECKILL_OPERATOR_TOKEN: ${HMDP_SECKILL_OPERATOR_TOKEN:?set HMDP_SECKILL_OPERATOR_TOKEN for the drill}

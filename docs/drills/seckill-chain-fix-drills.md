@@ -1,7 +1,7 @@
 # 秒杀链路修复：故障演练报告
 
 - 日期：2026-12-10
-- 分支：`feat/seckill-reconcile-audit`（阶段 1–5 及补充修复 F1–F7 全部合入）
+- 分支：`feat/seckill-reconcile-audit`（阶段 1–5 及补充修复 F1–F9 全部合入）
 - 环境：本地 Compose `hm-dianping-dev`。MySQL 8.0.46，Kafka 3.9.2 单 broker（12 分区），Redis 6.2 一主两从加 3 个 Sentinel，单应用实例
 - 设计与验收依据：[docs/seckill-chain-fix-spec.md](../seckill-chain-fix-spec.md)，见“故障演练”和“演练中发现的补充修复”两节
 
@@ -14,9 +14,12 @@
 | 1c 数据库停止 90 s（`stop`） | 通过 | 6 万条全部落库，`MANUAL_REVIEW` 增量 0，消费重试 45 次 |
 | 2 Redis 主节点故障 | 通过（第二次执行） | 1978 个 `PROCESSING` 全部落库，无丢失、无虚假成功，库存差额 0 |
 | 3 两个副本全部停止 | 通过 | 100/100 返回 `UNKNOWN`（“抢购结果未确认”），Redis 库存不变 |
-| 告警 | 部分现场触发 | 4 条现场触发，其余由 promtool 规则单元测试覆盖，见下文 |
+| 1d 数据库停止 180 s（`stop`） | 通过 | 8 万条全部落库，`MANUAL_REVIEW` 增量 0；`SeckillConsumerRetrying` 触发 |
+| 4 副本间歇暂停（复制确认超时） | 通过 | 1369 个 `UNKNOWN` 与 1631 个 `PROCESSING` 全部落库；`SeckillReplicaUnconfirmed` 触发 |
+| 5 消费积压、凭证滞留、对账放弃 | 通过 | 积压 12050 条；三条告警触发；恢复后无重复订单 |
+| 告警 | 全部现场触发 | 本 spec 新增的 8 条秒杀告警都在演练中现场触发过，并有规则单元测试 |
 
-演练暴露了 6 个问题（F1–F6），均已修复并复验。另补充了规则单元测试（F7）。
+演练暴露了 8 个问题（F1–F6、F8、F9），均已修复并复验。另补充了规则单元测试（F7）。
 
 ## 演练 1：数据库中断
 
@@ -32,7 +35,8 @@
 
 - `pause` 冻结了 MySQL 进程，但 TCP 连接仍然保持，所以 JDBC 调用挂起而不是失败，不会走重试路径。因此 spec 要求同时执行 `pause` 和 `stop` 两种变体。连接没有设置 socket 超时，挂起时长可能不受控，留作后续观察项。
 - 1c 中压测脚本的进度轮询本身也连 MySQL，故障期间退出了。应用侧排空不受影响，结果在恢复后直接查库确认。
-- 90 s 中断期间，`increase(seckill_consumer_retries_total[5m])` 峰值为 44.5，未超过 `SeckillConsumerRetrying` 的阈值 50，告警未触发。退避上限下，单实例约需 2 分钟以上的中断才会越过阈值。阈值保持不变，由规则单元测试覆盖。
+- 90 s 中断期间，`increase(seckill_consumer_retries_total[5m])` 峰值为 44.5，未超过 `SeckillConsumerRetrying` 的阈值 50，告警未触发。退避上限下，单实例约需 2 分钟以上的中断才会越过阈值。
+- 1d（券 9200000004，N=80000，`stop` 180 s，22:10:54–22:13:57）：80000 COMPLETED；订单 80000；库存 0；重试 85 次；`SeckillConsumerRetrying{exception="CannotCreateTransactionException"}` 触发。阈值保持不变：短于约 2 分钟的中断能自愈，不需要人工介入。
 
 ## 演练 2：Redis 主节点故障
 
@@ -63,18 +67,60 @@ No-replica check: UNKNOWN 100/100; Redis stock unchanged == STOCK: PASS
 - 登录态 TTL 刷新同样被拒写，但 F3 修复后请求不再返回 500。
 - `seckill.accept.replica_unconfirmed` 保持为 0，原因是写入在 `WAIT` 之前就被拒绝，走的不是“写入成功但副本未确认”这条路径。所以 `SeckillReplicaUnconfirmed` 在这个场景下不会触发，属于预期行为。
 
+## 演练 4：副本间歇暂停（复制确认超时）
+
+目的：让写入被主节点接受，但 `WAIT` 在 50 ms 内拿不到副本确认。做法是在下单期间循环执行 12 次：`docker pause` 两个副本 8 s，再 `unpause` 3 s。8 s 短于 `min-replicas-max-lag 10`，所以主节点仍接受写入。参数为 3000 用户、20 并发、库存 3000，使用 `compose.drill.yaml`。
+
+```text
+PROCESSING: 1631    UNKNOWN: 1369
+PROCESSING / persisted: 1631   UNKNOWN / persisted: 1369   LOST: 0   Only in Redis: 0
+Stock: Redis 0 + active orders 3000 + manual review 0 - initial 3000 = 0
+seckill_accept_replica_unconfirmed_total 1369
+```
+
+复制确认超时的请求返回 `UNKNOWN`，不是虚假成功。由于写入实际已在主节点生效，这些订单最终都正常落库。`SeckillReplicaUnconfirmed` 先进入 pending，再转为 firing。
+
+## 演练 5：消费积压、凭证滞留与对账放弃
+
+叠加 `scripts/drills/compose.alerts.yaml` 启动应用，该文件做三件事：
+
+- 用 F2 的开关关闭消费者；
+- 把 SENT 复查周期改为 30 s；
+- 把库存审计改为每 20 s 一次，并配置运维令牌（从环境变量读取）。
+
+然后：
+
+1. 用排空工具写入 12000 条 outbox 事件（券 9200000005）。Relay 全部发出，主 topic 积压达到 12050，超过 `resend-max-lag` 10000。
+2. 用演练脚本为 50 个用户下单（券 10896892962）。受理凭证因消费者停止而无法闭环。
+3. 用伪造的 owner 占住该券的 `seckill:{v}:handoff:lease`，模拟持有租约的实例假死。然后调用 F8 新增的 `POST /internal/seckill-orders/vouchers/{v}/reconcile`。接口等待 30 s 后返回 `ABORTED`，闸门被释放。
+
+结果：
+
+- `SeckillOutboxResendSuppressed` 持续 10 分钟后 firing。
+- `SeckillAuditDeferred` firing：券 10896892962 被连续推迟 30 次。
+- `SeckillReconcileAborted` firing。
+- `KafkaConsumerLagHigh` 和 `SeckillOutboxBacklog` 也按预期 firing。
+
+恢复：删除伪造的租约，以普通配置重建应用，消费者启动。
+
+- 12000 和 50 条全部 COMPLETED。
+- 订单数、去重订单 ID 数、去重用户数分别为 12000/12000/12000 和 50/50/50，没有重复订单；库存为 0。
+- 未闭环凭证为 0，积压为 0。
+- 再用运维令牌调用对账接口返回 `COMPLETED`，Redis 库存 0、购买集合 50，与 MySQL 一致。
+- 鉴权：错误令牌返回 403（F9 修复后），未登录返回 401，未配置令牌返回 404。
+
 ## 告警验证
 
-| 告警 | 现场触发 | 规则单元测试 | 说明 |
+| 告警 | 现场触发 | 规则单元测试 | 触发方式 |
 | --- | --- | --- | --- |
 | `SeckillOrderDeadLettered` | 是 | 是 | 向主 topic 写入一条非法 JSON；依赖 F5 的预注册，重启后的第一条也能看到 |
 | `SeckillDeadLetterUnrecoverable` | 是 | 是 | 向 DLT 写入一条垃圾记录 |
 | `SeckillDeadLetterRetrying` | 是 | 是 | DLT 中滞留的旧测试消息（`DatabaseStockMismatchException`）原地重试时触发；F6 修复后，垃圾记录不再误触发 |
-| `SeckillConsumerRetrying` | 否 | 是 | 90 s 中断峰值 44.5 < 50，见演练 1c |
-| `SeckillReplicaUnconfirmed` | 否 | 是 | 演练 3 的写入在 `WAIT` 之前被拒绝；需要副本延迟超过 50 ms 的场景才能触发 |
-| `SeckillOutboxResendSuppressed` | 否 | 是 | 积压超过 1 万条且持续 10 分钟，集成测试 `积压时的重投控制` 覆盖其行为 |
-| `SeckillAuditDeferred` | 否 | 是 | 需要构造连续 3 次推迟，单元测试覆盖其行为 |
-| `SeckillReconcileAborted` | 否 | 是 | 需要构造 relay 不响应暂停，单元测试覆盖其行为 |
+| `SeckillConsumerRetrying` | 是 | 是 | 演练 1d：MySQL 停止 180 s |
+| `SeckillReplicaUnconfirmed` | 是 | 是 | 演练 4：副本间歇暂停。演练 3 中写入在 `WAIT` 之前就被拒绝，不触发属于预期 |
+| `SeckillOutboxResendSuppressed` | 是 | 是 | 演练 5：消费积压超过 1 万条且持续 10 分钟 |
+| `SeckillAuditDeferred` | 是 | 是 | 演练 5：凭证滞留，审计连续推迟 |
+| `SeckillReconcileAborted` | 是 | 是 | 演练 5：handoff 租约被假死实例占住，对账等待暂停超时 |
 
 规则单元测试 `docker/monitoring/rules/hm-dianping.test.yml` 为每条告警各写了触发和不触发两类用例，`promtool test rules` 全部通过。做过一次变异检查：把 `SeckillConsumerRetrying` 的阈值改成 500 后，对应用例会失败。
 
@@ -90,13 +136,15 @@ No-replica check: UNKNOWN 100/100; Redis stock unchanged == STOCK: PASS
 | F4 | 演练 3 无法在停副本前取得令牌 | 脚本增加 `--prefetch-tokens` 和 `--expect-unchanged-stock` |
 | F5 | `seckill.consumer.dlt` 按需注册，第一次增长看不到 | 启动时以 0 预注册 |
 | F6 | F1 的计数包含第一次失败，不可重试的记录也会误触发告警 | 只统计 `deliveryAttempt >= 2` |
-| F7 | 无法现场触发的告警缺少回归保护 | promtool 规则单元测试 |
+| F7 | 告警表达式缺少回归保护 | promtool 规则单元测试 |
+| F8 | 对账重建没有任何触发入口 | `reconcileVoucher` 返回结果，运维接口 `POST /internal/seckill-orders/vouchers/{v}/reconcile` |
+| F9 | 全局异常兜底吞掉 `ResponseStatusException`，运维接口的 404/403/401 实际都返回 200 | 按异常自带的状态码返回 |
 
 人工处理记录：DLT 消费组 `hmdp-seckill-order-dlt` 被旧测试消息卡住（这些消息来自已删除的压测券，不对应真实订单）。停止应用后，把该消费组的 offset 重置到最新，并删除测试消费组 `hmdp-batch-mapper-integration-test`。
 
 ## 清理
 
-- 已删除演练券 9200000001–9200000003 和 10896892958–10896892960 在 MySQL 中的数据（券、秒杀券、订单、outbox）。
-- 已删除这些券的 Redis key 和活动券注册表成员，以及 4106 个 `login:token:drill-*` 临时登录态。
+- 已删除演练券 9200000001–9200000005 和 10896892958–10896892962 在 MySQL 中的数据（券、秒杀券、订单、outbox）。
+- 已删除这些券的 Redis key 和活动券注册表成员，以及全部 `login:token:drill-*` 临时登录态（共 7160 个）。
 - 已删除演练临时目录（其中包含令牌和响应文件）。
 - 演练结束后，应用已恢复为不带 override 的普通配置，Redis 为一主两从。
