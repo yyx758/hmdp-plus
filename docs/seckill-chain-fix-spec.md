@@ -199,6 +199,7 @@ public void onMessage(List<ConsumerRecord<String, SeckillOrderMessage>> records,
 
 - `findDispatchable` 与 `claimRelayBatch` 合并为一个短事务：`SELECT … FOR UPDATE SKIP LOCKED LIMIT ?`，接着更新租约字段，然后提交。MySQL 8.0 支持 `SKIP LOCKED`，多个实例自然各取一批，不再互相抢同一批行。
 - `markSentWithDeadlockRetry` 保留，作为兜底。
+- **加锁范围**（实现中验证得出）：认领查询不能带 `ORDER BY id`。`idx_seckill_order_outbox_dispatch` 是 `(status, next_retry_time, id)`，`IN ('PENDING','SENT')` 加 `ORDER BY id` 会走 filesort，InnoDB 在排序前就锁住全部匹配行，第二个实例 `SKIP LOCKED` 后一行都拿不到。改为不排序，按索引顺序扫描、到 LIMIT 即停；认领事务使用 `READ COMMITTED`，不匹配的行扫描后立即释放锁。代价是投递顺序只大致按 `status, next_retry_time`，落库不依赖顺序，可以接受。
 
 ### 5.5 Kafka 数据持久化（I1）
 
@@ -323,11 +324,86 @@ public void onMessage(List<ConsumerRecord<String, SeckillOrderMessage>> records,
 | 步骤 | 内容 | 验收标准 |
 | --- | --- | --- |
 | 2.1 I1 | `compose.yaml` 的 kafka 服务加 `KAFKA_LOG_DIRS: /var/lib/kafka/data`（5.5 节） | `docker compose config` 通过；重建 kafka 容器后 `kafka-features.sh describe` 显示 `metadata.version` 为 `3.9-IV0`；容器内 `/var/lib/kafka/data` 下有分区目录 |
-| 2.2 O1 | `SeckillOrderOutboxMapper` 新增 `lockDispatchable(limit)`：与 `findDispatchable` 同条件，追加 `FOR UPDATE SKIP LOCKED`。新增一个事务方法（放在独立 bean 中，保证 `@Transactional` 生效），在同一短事务中 `lockDispatchable` + `claimRelayBatch` 后提交，返回已认领的事件。`SeckillOrderOutboxRelay` 改用它；`markSentWithDeadlockRetry` 保留 | 单元测试覆盖认领流程；集成测试（compose MySQL）：两个线程同时认领，各自拿到的 id 集合不相交，且并集等于全部可投递行 |
+| 2.2 O1 | `SeckillOrderOutboxMapper` 新增 `lockDispatchable(limit)`：与 `findDispatchable` 同条件，去掉 `ORDER BY`，追加 `FOR UPDATE SKIP LOCKED`（原因见 5.4 节“加锁范围”）；认领事务隔离级别为 `READ COMMITTED`。新增一个事务方法（放在独立 bean 中，保证 `@Transactional` 生效），在同一短事务中 `lockDispatchable` + `claimRelayBatch` 后提交，返回已认领的事件。`SeckillOrderOutboxRelay` 改用它；`markSentWithDeadlockRetry` 保留 | 单元测试覆盖认领流程；集成测试（compose MySQL，运行时不能有其他 Relay 连同一库）：40 行可投递、两个线程各认领 25，拿到的 id 不相交、两个线程都拿到行（25 + 15），并集等于全部 40 行 |
 | 2.3 H1 注册表 | `RedisConstants` 新增 `SECKILL_ACTIVE_VOUCHERS_KEY = "seckill:active-vouchers"`。`SeckillVoucherRedisSynchronizer` 在 `synchronizeNewVoucher`、`initializeVoucher`、`synchronizeMetadata` 中 `ZADD` voucherId，score = `endTime + 10 分钟`（epoch ms）；`deleteVoucher` 时 `ZREM` | 同步器单元测试断言 ZADD 的 member 与 score |
 | 2.4 H1 Relay 读注册表 | Relay 每轮用 `ZRANGEBYSCORE seckill:active-vouchers <now> +inf` 取券；每 60 s（`voucher-refresh-seconds`）兜底从 MySQL 只加载 `end_time > now − 10 分钟` 的券并 ZADD 回注册表；顺带 `ZREMRANGEBYSCORE -inf <now>` 清理过期成员。不再 `voucherService.list()` 全表加载 | 集成测试“新券可见性”：应用（或 Relay + 同步器）运行中创建新券并立即下单，1 s 内该订单进入 `tb_seckill_order_outbox` |
 | 2.5 H2 按券租约 | 删除全局租约 `SECKILL_ORDER_HANDOFF_RELAY_LEASE_KEY` 的使用；每张券处理前对 `seckill:{<v>}:handoff:lease` 执行“SET NX PX 或同 owner 续期”（复用 `compare_expire.lua`），失败则跳过该券；线程退出时释放本实例持有的全部券租约 | 单元测试：租约被他人持有的券被跳过；两个 Relay 实例并发运行时同一券同一时刻只有一个实例处理 |
 | 2.6 恢复闸门暂停确认 | 处理某券前若恢复闸门存在则跳过该券，并 `SET seckill:{<v>}:relay:paused 1 EX 30`。阶段 2 中恢复闸门仍是现有 key `SECKILL_RECOVERY_KEY + voucherId`（`seckill:recovery:<v>`），阶段 4 统一改名为 `seckill:{<v>}:recovery` | 单元测试：闸门存在时不调用 `findFirst`，且写入 paused key |
-| 2.7 基线压测 | 阶段 2 合入后，用 `load-tests/jmeter` 对单张券压测落库吞吐，结果写入 `load-tests/jmeter/results/stage2-baseline-*.md` | 结果文件包含：库存、并发数、总耗时、落库 TPS、Outbox 最终积压为 0 |
+| 2.7 基线压测 | 新增排空压测脚本 `load-tests/drain/seckill-drain-bench.sh`（见下方“排空压测”），对单张券 N=100000 测落库吞吐，结果写入 `load-tests/jmeter/results/stage2-baseline.md` | 结果包含：分区数、消费实例数与并发、N、耗时、TPS、死锁次数、库存一致性 |
 
 通用要求：保留现有空闲指数退避与失败退避逻辑；不改变 `persistWithIsolation` 的二分隔离；`mvn test` 全部通过。
+
+#### 排空压测（阶段 2 基线、阶段 3 对比共用）
+
+只测“Outbox → Kafka → 消费落库”这一段，绕开入口限流与 Lua，避免入口瓶颈掩盖落库吞吐：
+
+1. 在 MySQL 中新建一张秒杀券，库存 N。
+2. 一次性向 `tb_seckill_order_outbox` 插入 N 条该券的 `PENDING` 事件（不同 userId、不同 orderId）。
+3. 记录开始时间，轮询直到 N 条全部 `COMPLETED`（或超时），记录结束时间。
+4. 输出：耗时、TPS = N / 耗时、`information_schema.INNODB_METRICS` 中 `lock_deadlocks` 的增量、`tb_seckill_voucher.stock` 是否等于 0、有效订单数是否等于 N。
+5. 清理本次插入的券、订单与 Outbox 行。
+
+脚本参数：N、券 id、超时秒数。实例数由压测者用 compose 控制，脚本只负责数据与计时。
+
+### 阶段 3：扩展性（K5、K6）
+
+分支：从 `feat/seckill-relay-infra` 切出 `feat/seckill-scalability`。
+
+| 步骤 | 内容 | 验收标准 |
+| --- | --- | --- |
+| 3.1 K5 分区 key | `SeckillOrderKafkaProducer.send` 的 key 改为 `orderId` | 单元测试断言 key 为 orderId |
+| 3.2 K5 加锁顺序 | `VoucherOrderPersistenceServiceImpl.createVoucherOrders` 按 voucherId 升序分组（`TreeMap`） | 单元测试：乱序输入的多券批次按 voucherId 升序扣库存 |
+| 3.3 K5 分区数 | `hmdp.kafka.seckill-order.partitions` 默认 12；`consumer-concurrency` 保持 6；确认 `NewTopic` bean 在已有 topic 上会扩容 | 启动后 `kafka-topics.sh --describe` 显示 12 个分区 |
+| 3.4 K6 重投间隔 | `sent-recheck-seconds` 默认 300 | 配置生效 |
+| 3.5 K6 积压感知 | 新增 `SeckillOrderConsumerLagMonitor`：用 `AdminClient`（取自 `KafkaAdmin` 配置）每 10 s 计算主消费组在主 topic 上的总积压（各分区 end offset − committed offset 之和），缓存结果；查询失败时返回“未知” | 单元测试覆盖计算与失败路径 |
+| 3.6 K6 重投抑制 | Relay 认领到的事件中 `status = SENT` 的是重投。积压已知且超过 `outbox.resend-max-lag`（默认 10000）时：这些事件不发送，`next_retry_time` 顺延 `sent-recheck-seconds` 并释放租约，`seckill.outbox.resend_suppressed` 加上抑制条数。积压未知时不抑制（重投是兜底）。`PENDING` 事件不受影响 | 集成测试“积压时的重投控制”：暂停消费制造积压超过阈值（测试中把阈值调小），期间 SENT 事件不被重投；恢复后全部落库且无重复订单 |
+| 3.7 K6 重投上限 | 重投时 `retry_count + 1`；`retry_count` 达到 `outbox.resend-max-attempts`（默认 20）的 SENT 事件不再发送，改为 `MANUAL_REVIEW`（`last_error` 写明原因），由已有 `SeckillOutboxManualReview` 告警覆盖 | 单元测试：达到上限的转 `MANUAL_REVIEW`；未达上限的被发送且计数加一 |
+| 3.8 告警 | `docker/monitoring/rules/hm-dianping.yml` 新增 `SeckillOutboxResendSuppressed`：10 分钟内 `seckill_outbox_resend_suppressed_total` 持续增长 | `promtool check rules` 通过 |
+| 3.9 压测对比 | 12 分区、多消费实例下运行排空压测，结果写入 `load-tests/jmeter/results/stage3-scalability.md` 并与阶段 2 基线对比 | 库存与订单数一致；死锁为 0 或均被重试吸收；TPS 高于基线 |
+
+### 阶段 4：Redis key 与受理持久性（R1、R2、R3）
+
+分支：从 `feat/seckill-scalability` 切出 `feat/seckill-redis-durability`。阶段 4 改动面大，拆成 4A（key 布局与自动发券）、4B（受理持久性）、4C（迁移工具）三次交付，依次进行。
+
+**补充设计（正文未写明的细节）**
+
+- **key 集中管理**：新增 `com.hmdp.utils.SeckillKeys`，用静态方法生成第 4.2 节表格中的全部新 key，另加 `handoffLease(v)`、`relayPaused(v)`、`handoffQuarantine(v)`（`seckill:{<v>}:handoff:quarantine`，原全局隔离 ZSet 与 Handoff 不同槽，一并按券拆分）。旧 key 常量改名为 `LEGACY_*`，只供迁移工具和 7 天只读兜底使用。
+- **Lua 约束**：秒杀相关脚本（`seckill.lua`、`seckill_auto_issue.lua`、`seckill_rebuild.lua`、`seckill_recovery_*`、`seckill_receipt_*`、`seckill_handoff_*`、`seckill_cancel*`、`seckill_access_token_*`）内不得再拼接 key，全部经 `KEYS` 传入，且一次调用传入的 key 都带同一个 `{<v>}`。需要时间的脚本用 `redis.call('TIME')`。
+- **受理凭证格式**：5 段 `userId|voucherId|acceptedAt|status|autoIssued`；解析兼容 4 段（`autoIssued=0`）与 2 段旧格式。
+- **单节点环境**：`WAIT` 在没有副本的单节点 Redis 上永远返回 0，所以副本确认数可配置：`hmdp.seckill.accept.wait-replicas`（默认 1，0 表示不执行 `WAIT`）、`hmdp.seckill.accept.wait-timeout-ms`（默认 50）。`compose.redis-single.yaml` 设为 0。
+- **按券受理模式**：Flyway `V13__seckill_voucher_acceptance_mode.sql` 给 `tb_seckill_voucher` 加 `acceptance_mode VARCHAR(32) NOT NULL DEFAULT 'redis-handoff'`；实体、L1 缓存 DTO、`seckill:{<v>}:meta` 都带上该字段；`VoucherOrderServiceImpl` 按券读取，缺失时按 `redis-handoff` 处理；删除全局配置 `hmdp.seckill.acceptance-mode`。
+
+| 步骤 | 内容 | 验收标准 |
+| --- | --- | --- |
+| 4A.1 | 新增 `SeckillKeys`，全部 Java 调用方与 Lua 脚本改用新 key 布局（见上） | `mvn test` 全部通过 |
+| 4A.2 | Cluster 兼容测试：①静态扫描上述 Lua 文件，断言没有 `'seckill:` 字符串字面量拼 key；②对每个调用秒杀脚本的 Java 方法（mock `StringRedisTemplate` 捕获 `execute` 参数），断言所有 KEYS 含同一个 `{<v>}` | 新测试通过 |
+| 4A.3 R3 | `seckill_auto_issue.lua` 写入与 `seckill.lua` 相同的 key（受理凭证、用户受理索引、受理审计），`autoIssued=1`；审计补写 Outbox 时 `autoIssued` 取自凭证 | 嵌入式或 compose Redis 上分别执行两个脚本，写入的 key 集合（去掉 voucherId/userId 差异后）相同；凭证 `autoIssued` 正确 |
+| 4A.4 | 状态查询：下单响应带 `voucherId`；`GET /voucher-order/seckill/status/{orderId}?voucherId=` 先查新 key，查不到再查 7 天只读的旧全局 Hash；不带 `voucherId` 只查 MySQL 订单与 Outbox | 控制器与服务单元测试覆盖三种情况 |
+| 4A.5 | `SeckillAcceptedOrderAuditService`、凭证清理：遍历“进行中 + 结束不足 7 天”的券（来自 `seckill:active-vouchers` 与 MySQL），逐券认领各自的审计 ZSet | 单元测试：两张券各自的审计 ZSet 都被处理 |
+| 4B.1 R1 配置 | `docker/redis/master.conf`、`replica.conf` 加 `min-replicas-to-write 1`、`min-replicas-max-lag 10` | 重建 Redis 后 `CONFIG GET min-replicas-to-write` 为 1 |
+| 4B.2 R1 WAIT | 专用 `seckillRedisTemplate`（`LettuceConnectionFactory`，`shareNativeConnection=false`，连接池；Sentinel/单机沿用现有配置来源）；同一个 `RedisCallback` 中 `EVALSHA`（`NOSCRIPT` 时回退 `EVAL`）后 `WAIT <wait-replicas> <wait-timeout-ms>`；脚本返回 0 且 WAIT ≥ wait-replicas → `PROCESSING`；否则 → `UNKNOWN`（带 orderId、voucherId），`seckill.accept.replica_unconfirmed` 加一；Redis 返回 `NOREPLICAS` 错误 → “结果未确认”，库存不变 | 单元测试覆盖三种分支；告警 `SeckillReplicaUnconfirmed`（1 分钟内 replica_unconfirmed 占下单成功数 1% 以上）写入规则文件 |
+| 4B.3 | 按券受理模式（见上），Flyway V13 | 单元测试：`mysql-outbox` 券走同步 Outbox，其他券走 Redis |
+| 4C.1 | `SeckillRedisKeyMigrationRunner`（`ApplicationRunner`，`hmdp.seckill.key-migration.mode=forward\|reverse\|off`，默认 `forward`）。对 MySQL 中每张券：设置新旧两个恢复闸门（TTL 300 s）→ 对 stock、buyers、meta、handoff、accepted:user 执行“旧存在且新不存在才 RENAME”→ `SCAN` 迁移资格令牌 → 把全局受理 Hash、审计 ZSet、过期 ZSet 中属于该券的条目复制到新 key（旧全局受理 Hash 保留，供 7 天兜底）→ 释放闸门。完成后写 `seckill:key-migration:v2` 标记，再次启动直接跳过；`reverse` 做反向迁移并删除标记 | 集成测试（compose Redis，使用测试专用 voucherId）：构造旧布局数据 → forward 后逐项相等 → 再 forward 幂等 → reverse 后与原数据逐项相等 |
+| 4C.2 | 发布前检查：迁移开始前若任一券 Handoff 非空或 Outbox 有 `PENDING/SENT` 记录，记录 WARN 并继续（Handoff 会被一并 RENAME，不丢） | 单元测试 |
+
+故障演练（主节点故障、无副本拒写）在全部阶段完成后统一执行，见“故障演练”。
+
+### 阶段 5：对账与审计（A1、A2）
+
+分支：从 `feat/seckill-redis-durability` 切出 `feat/seckill-reconcile-audit`。
+
+| 步骤 | 内容 | 验收标准 |
+| --- | --- | --- |
+| 5.1 A1 | `SeckillOrderReconciliationService.reconcileVoucher(voucherId)` 按 5.2 节 6 步重写：设置闸门 → 等待 `relay:paused`（最多 30 s，超时放弃、释放闸门、ERROR 日志并计数 `seckill.reconcile.aborted`）→ REPEATABLE READ 只读事务读取库存、未落库 Outbox、有效订单用户 → 读 Handoff 扣除已有 Outbox 的成员 → 计算 `expectedStock` 并调用 `seckill_rebuild.lua` → 删除闸门（`finally`）。入参只收 voucherId | 集成测试“并发对账”：消费者持续落库时执行重建，结束后 Redis 库存 = MySQL 库存 − 未落库数，购买集合 = 有效订单用户 ∪ 未落库用户 |
+| 5.2 A2 推迟 | `SeckillInventoryAuditService.auditVoucher` 只看本券的 `accepted:audit` 与 `handoff`；连续被推迟次数按券记在内存，达到 3 次打 ERROR；Gauge `seckill.audit.deferred{voucherId}` 暴露当前连续推迟次数，审计成功后归零 | 单元测试“审计隔离”：A 券有卡单时 B 券照常审计；A 券第 3 次推迟时 ERROR 且 gauge = 3 |
+| 5.3 A2 比较 | 购买集合先比 `SCARD` 与 MySQL 有效订单数；不一致时 `SSCAN COUNT 500` 分批找差异，不再 `SMEMBERS` | 单元测试：数量一致时不调用 SSCAN；不一致时找出差异 |
+| 5.4 告警 | 规则文件新增 `SeckillAuditDeferred`：`max(seckill_audit_deferred) >= 3` | `promtool check rules` 通过 |
+
+### 故障演练（全部阶段合入后统一执行）
+
+在最终分支构建镜像、`docker compose up -d --build app` 后执行，结果写入 `docs/drills/seckill-chain-fix-drills.md`：
+
+1. **数据库中断 30 s**（阶段 1）：持续下单期间 `docker compose pause mysql`，30 s 后 `unpause`。通过：全部 `PROCESSING` 订单最终落库，`MANUAL_REVIEW` 增量为 0，`seckill_consumer_retries_total` 有增长，`SeckillConsumerRetrying` 告警触发。
+2. **主节点故障**（阶段 4）：下单压测中 `docker compose kill redis-node-1`。通过：返回 `PROCESSING` 的订单全部最终落库或 `MANUAL_REVIEW`；切主期间只出现 `UNKNOWN` 或失败。
+3. **无副本拒写**（阶段 4）：停掉两个副本后下单。通过：返回“结果未确认”，Redis 库存不变。演练后恢复副本。
+4. **积压重投抑制**（阶段 3）：已由集成测试覆盖，演练中观察 `SeckillOutboxResendSuppressed` 告警。

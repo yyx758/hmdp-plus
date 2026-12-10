@@ -19,7 +19,6 @@ import java.util.UUID;
 import java.util.concurrent.ExecutionException;
 import java.util.concurrent.TimeoutException;
 import java.util.concurrent.TimeUnit;
-import java.util.stream.Collectors;
 
 import org.springframework.kafka.support.SendResult;
 import org.springframework.dao.DeadlockLoserDataAccessException;
@@ -39,6 +38,7 @@ public class SeckillOrderOutboxRelay {
 
     private final SeckillOrderOutboxMapper outboxMapper;
     private final SeckillOrderKafkaProducer producer;
+    private final SeckillOrderOutboxClaimService claimService;
     private final String relayOwner = UUID.randomUUID().toString();
     private final int batchSize;
     private final long sendTimeoutSeconds;
@@ -50,6 +50,7 @@ public class SeckillOrderOutboxRelay {
     public SeckillOrderOutboxRelay(
             SeckillOrderOutboxMapper outboxMapper,
             SeckillOrderKafkaProducer producer,
+            SeckillOrderOutboxClaimService claimService,
             @Value("${hmdp.kafka.seckill-order.outbox.batch-size:100}") int batchSize,
             @Value("${hmdp.kafka.seckill-order.outbox.send-timeout-seconds:10}")
             long sendTimeoutSeconds,
@@ -63,6 +64,7 @@ public class SeckillOrderOutboxRelay {
             long maxBackoffSeconds) {
         this.outboxMapper = outboxMapper;
         this.producer = producer;
+        this.claimService = claimService;
         this.batchSize = batchSize;
         this.sendTimeoutSeconds = sendTimeoutSeconds;
         this.relayLeaseSeconds = relayLeaseSeconds;
@@ -74,18 +76,9 @@ public class SeckillOrderOutboxRelay {
     @Scheduled(fixedDelayString = "${hmdp.kafka.seckill-order.outbox.poll-delay-ms:100}")
     public void relayPending() {
         try {
-            List<SeckillOrderOutboxEvent> events = outboxMapper.findDispatchable(batchSize);
-            if (events == null || events.isEmpty()) {
-                return;
-            }
-            List<Long> candidateIds = eventIds(events);
-            LocalDateTime leaseUntil = LocalDateTime.now().plusSeconds(relayLeaseSeconds);
-            if (outboxMapper.claimRelayBatch(candidateIds, relayOwner, leaseUntil) == 0) {
-                return;
-            }
-            List<SeckillOrderOutboxEvent> claimed =
-                    outboxMapper.findClaimedBatch(candidateIds, relayOwner);
-            if (claimed != null && !claimed.isEmpty()) {
+            List<SeckillOrderOutboxEvent> claimed = claimService.claim(
+                    batchSize, relayOwner, LocalDateTime.now().plusSeconds(relayLeaseSeconds));
+            if (!claimed.isEmpty()) {
                 dispatchBatch(claimed);
             }
         } catch (RuntimeException e) {
@@ -171,10 +164,6 @@ public class SeckillOrderOutboxRelay {
                 event.getVoucherId(), event.getUserId(),
                 event.getAutoIssued(), event.getCreatedTime().atZone(ZoneId.systemDefault())
                         .toInstant().toEpochMilli());
-    }
-
-    private List<Long> eventIds(List<SeckillOrderOutboxEvent> events) {
-        return events.stream().map(SeckillOrderOutboxEvent::getId).collect(Collectors.toList());
     }
 
     private long backoffSeconds(SeckillOrderOutboxEvent event) {

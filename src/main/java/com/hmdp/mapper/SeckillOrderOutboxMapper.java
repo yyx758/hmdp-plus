@@ -56,6 +56,17 @@ public interface SeckillOrderOutboxMapper extends BaseMapper<SeckillOrderOutboxE
             + "ORDER BY id ASC LIMIT #{limit}")
     List<SeckillOrderOutboxEvent> findDispatchable(@Param("limit") int limit);
 
+    @Select("SELECT id, event_id AS eventId, order_id AS orderId, voucher_id AS voucherId, "
+            + "user_id AS userId, auto_issued AS autoIssued, status, retry_count AS retryCount, "
+            + "next_retry_time AS nextRetryTime, last_error AS lastError, "
+            + "relay_owner AS relayOwner, relay_lease_until AS relayLeaseUntil, "
+            + "created_time AS createdTime, updated_time AS updatedTime, sent_time AS sentTime, "
+            + "completed_time AS completedTime FROM tb_seckill_order_outbox "
+            + "WHERE status IN ('PENDING', 'SENT') AND next_retry_time <= NOW() "
+            + "AND (relay_lease_until IS NULL OR relay_lease_until < NOW()) "
+            + "LIMIT #{limit} FOR UPDATE SKIP LOCKED")
+    List<SeckillOrderOutboxEvent> lockDispatchable(@Param("limit") int limit);
+
     /** 监控用：按状态统计未完成的 Outbox 消息数（走 idx_seckill_order_outbox_dispatch 索引）。 */
     @Select("SELECT status, COUNT(*) AS cnt FROM tb_seckill_order_outbox "
             + "WHERE status IN ('PENDING', 'SENT', 'MANUAL_REVIEW') GROUP BY status")

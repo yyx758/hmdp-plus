@@ -20,13 +20,15 @@ class SeckillOrderOutboxRelayTest {
     private SeckillOrderOutboxMapper mapper;
     private SeckillOrderKafkaProducer producer;
     private SeckillOrderOutboxRelay relay;
+    private SeckillOrderOutboxClaimService claimService;
 
     @BeforeEach
     void setUp() {
         mapper = Mockito.mock(SeckillOrderOutboxMapper.class);
         producer = Mockito.mock(SeckillOrderKafkaProducer.class);
+        claimService = Mockito.mock(SeckillOrderOutboxClaimService.class);
         relay = new SeckillOrderOutboxRelay(
-                mapper, producer, 100, 1, 30, 60, 1, 60);
+                mapper, producer, claimService, 100, 1, 30, 60, 1, 60);
     }
 
     @Test
@@ -60,14 +62,21 @@ class SeckillOrderOutboxRelayTest {
 
     @Test
     void dispatchesOnlyRowsOwnedByThisRelayLease() {
-        SeckillOrderOutboxEvent event = event(9L, 1001L);
-        Mockito.when(mapper.findDispatchable(100)).thenReturn(Collections.singletonList(event));
-        Mockito.when(mapper.claimRelayBatch(eq(Collections.singletonList(9L)), any(), any()))
-                .thenReturn(0);
-
+        Mockito.when(claimService.claim(eq(100), any(), any()))
+                .thenReturn(Collections.emptyList());
         relay.relayPending();
-
+        Mockito.verify(claimService).claim(eq(100), any(), any());
         Mockito.verifyNoInteractions(producer);
+    }
+
+    @Test
+    void dispatchesClaimedEvents() {
+        Mockito.when(claimService.claim(eq(100), any(), any()))
+                .thenReturn(Collections.singletonList(event(9L, 1001L)));
+        Mockito.when(producer.send(any())).thenReturn(successfulFuture());
+        relay.relayPending();
+        Mockito.verify(producer).send(any());
+        Mockito.verify(mapper).markSentBatch(eq(Collections.singletonList(9L)), any(), any());
     }
 
     @Test

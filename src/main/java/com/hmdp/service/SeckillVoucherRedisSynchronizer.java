@@ -17,6 +17,7 @@ import java.util.HashMap;
 import java.util.Map;
 import java.util.concurrent.TimeUnit;
 
+import static com.hmdp.utils.RedisConstants.SECKILL_ACTIVE_VOUCHERS_KEY;
 import static com.hmdp.utils.RedisConstants.SECKILL_STOCK_KEY;
 import static com.hmdp.utils.RedisConstants.SECKILL_VOUCHER_META_KEY;
 import static com.hmdp.utils.RedisConstants.SECKILL_VOUCHER_NULL_KEY;
@@ -106,6 +107,8 @@ public class SeckillVoucherRedisSynchronizer {
                 secondsUntilEnd + staleGraceSeconds);
         stringRedisTemplate.expire(metadataKey, physicalTtlSeconds, TimeUnit.SECONDS);
         stringRedisTemplate.delete(SECKILL_VOUCHER_NULL_KEY + voucher.getVoucherId());
+        stringRedisTemplate.opsForZSet().add(SECKILL_ACTIVE_VOUCHERS_KEY,
+                voucher.getVoucherId().toString(), toEpochMilli(voucher.getEndTime().plusMinutes(10)));
         localCache.put(toCacheDTO(voucher, voucherInfo));
     }
 
@@ -120,6 +123,7 @@ public class SeckillVoucherRedisSynchronizer {
         stringRedisTemplate.delete(SECKILL_STOCK_KEY + voucherId);
         stringRedisTemplate.delete(SECKILL_VOUCHER_META_KEY + voucherId);
         stringRedisTemplate.delete(SECKILL_VOUCHER_NULL_KEY + voucherId);
+        stringRedisTemplate.opsForZSet().remove(SECKILL_ACTIVE_VOUCHERS_KEY, voucherId.toString());
         localCache.invalidate(voucherId);
     }
 

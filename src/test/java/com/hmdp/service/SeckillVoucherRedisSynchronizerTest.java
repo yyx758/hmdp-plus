@@ -11,6 +11,7 @@ import org.mockito.Mockito;
 import org.springframework.data.redis.core.HashOperations;
 import org.springframework.data.redis.core.StringRedisTemplate;
 import org.springframework.data.redis.core.ValueOperations;
+import org.springframework.data.redis.core.ZSetOperations;
 
 import java.time.LocalDateTime;
 import java.time.ZoneId;
@@ -27,6 +28,7 @@ class SeckillVoucherRedisSynchronizerTest {
     private ValueOperations<String, String> valueOperations;
     private HashOperations<String, Object, Object> hashOperations;
     private SeckillVoucherLocalCache localCache;
+    private ZSetOperations<String, String> zSetOperations;
 
     @BeforeEach
     @SuppressWarnings("unchecked")
@@ -35,6 +37,8 @@ class SeckillVoucherRedisSynchronizerTest {
         valueOperations = Mockito.mock(ValueOperations.class);
         hashOperations = Mockito.mock(HashOperations.class);
         localCache = Mockito.mock(SeckillVoucherLocalCache.class);
+        zSetOperations = Mockito.mock(ZSetOperations.class);
+        Mockito.when(redisTemplate.opsForZSet()).thenReturn(zSetOperations);
         Mockito.when(redisTemplate.opsForValue()).thenReturn(valueOperations);
         Mockito.when(redisTemplate.opsForHash()).thenReturn(hashOperations);
         synchronizer = new SeckillVoucherRedisSynchronizer(
@@ -90,6 +94,7 @@ class SeckillVoucherRedisSynchronizerTest {
         Mockito.verify(redisTemplate).delete("seckill:stock:2");
         Mockito.verify(redisTemplate).delete("seckill:meta:2");
         Mockito.verify(redisTemplate).delete("seckill:meta:null:2");
+        Mockito.verify(zSetOperations).remove("seckill:active-vouchers", "2");
         Mockito.verify(localCache).invalidate(2L);
     }
 
@@ -125,6 +130,8 @@ class SeckillVoucherRedisSynchronizerTest {
         long logicalExpireAt = Long.parseLong(metadata.get("logicalExpireAt").toString());
         assertTrue(logicalExpireAt >= before + TimeUnit.SECONDS.toMillis(300));
         assertTrue(logicalExpireAt <= System.currentTimeMillis() + TimeUnit.SECONDS.toMillis(300));
+        Mockito.verify(zSetOperations).add("seckill:active-vouchers", "2",
+                toEpochMilli(endTime.plusMinutes(10)));
         Mockito.verify(redisTemplate).expire(
                 Mockito.eq("seckill:meta:2"), Mockito.anyLong(), Mockito.eq(TimeUnit.SECONDS));
     }

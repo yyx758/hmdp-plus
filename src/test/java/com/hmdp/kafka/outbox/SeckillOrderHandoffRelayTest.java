@@ -7,24 +7,36 @@ import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import org.mockito.Mockito;
 import org.springframework.data.redis.core.StringRedisTemplate;
-
+import org.springframework.data.redis.core.ValueOperations;
 import java.util.Arrays;
 import java.util.Collections;
 import java.util.LinkedHashSet;
+import java.util.concurrent.TimeUnit;
+
+import static com.hmdp.utils.RedisConstants.seckillHandoffLeaseKey;
+import static com.hmdp.utils.RedisConstants.seckillRelayPausedKey;
 
 class SeckillOrderHandoffRelayTest {
 
     private SeckillOrderHandoffService handoffService;
     private SeckillOrderOutboxBatchWriter batchWriter;
     private SeckillOrderHandoffRelay relay;
+    private StringRedisTemplate redis;
+    private ValueOperations<String, String> values;
 
     @BeforeEach
+    @SuppressWarnings("unchecked")
     void setUp() {
         handoffService = Mockito.mock(SeckillOrderHandoffService.class);
         batchWriter = Mockito.mock(SeckillOrderOutboxBatchWriter.class);
+        redis = Mockito.mock(StringRedisTemplate.class);
+        values = Mockito.mock(ValueOperations.class);
+        Mockito.when(redis.opsForValue()).thenReturn(values);
+        Mockito.when(values.setIfAbsent(Mockito.anyString(), Mockito.anyString(),
+                Mockito.anyLong(), Mockito.eq(TimeUnit.MILLISECONDS))).thenReturn(true);
         relay = new SeckillOrderHandoffRelay(
                 Mockito.mock(ISeckillVoucherService.class), handoffService, batchWriter,
-                Mockito.mock(StringRedisTemplate.class), 100, 20, 1000, 100, 5000, 15, 60);
+                redis, 100, 20, 1000, 100, 5000, 15, 60);
     }
 
     @Test
@@ -47,6 +59,52 @@ class SeckillOrderHandoffRelayTest {
         org.junit.jupiter.api.Assertions.assertFalse(
                 relay.relayOneRound(Arrays.asList(2L, 3L)));
         Mockito.verifyNoInteractions(batchWriter);
+    }
+
+    @Test
+    void leaseHeldByAnotherOwnerSkipsVoucher() {
+        Mockito.when(values.setIfAbsent(Mockito.anyString(), Mockito.anyString(),
+                Mockito.anyLong(), Mockito.eq(TimeUnit.MILLISECONDS))).thenReturn(false);
+        relay.relayOneRound(Collections.singletonList(2L));
+        Mockito.verify(handoffService, Mockito.never()).findFirst(Mockito.anyLong(), Mockito.anyInt());
+        Mockito.verify(values).setIfAbsent(Mockito.eq(seckillHandoffLeaseKey(2L)),
+                Mockito.anyString(), Mockito.anyLong(), Mockito.eq(TimeUnit.MILLISECONDS));
+    }
+
+    @Test
+    void recoveryGatePausesVoucher() {
+        Mockito.when(redis.hasKey("seckill:recovery:2")).thenReturn(true);
+        relay.relayOneRound(Collections.singletonList(2L));
+        Mockito.verify(handoffService, Mockito.never()).findFirst(Mockito.anyLong(), Mockito.anyInt());
+        Mockito.verify(values).set(seckillRelayPausedKey(2L), "1", 30, TimeUnit.SECONDS);
+    }
+
+    @Test
+    void twoInstancesDoNotProcessTheSameVoucherConcurrently() throws Exception {
+        java.util.concurrent.atomic.AtomicReference<String> owner = new java.util.concurrent.atomic.AtomicReference<>();
+        Mockito.when(values.setIfAbsent(Mockito.anyString(), Mockito.anyString(),
+                Mockito.anyLong(), Mockito.eq(TimeUnit.MILLISECONDS))).thenAnswer(call ->
+                owner.compareAndSet(null, call.getArgument(1)));
+        java.util.concurrent.CountDownLatch entered = new java.util.concurrent.CountDownLatch(1);
+        java.util.concurrent.CountDownLatch release = new java.util.concurrent.CountDownLatch(1);
+        Mockito.when(handoffService.findFirst(2L, 100)).thenAnswer(call -> {
+            entered.countDown();
+            if (!release.await(3, TimeUnit.SECONDS)) throw new AssertionError("Timed out");
+            return Collections.emptySet();
+        });
+        SeckillOrderHandoffRelay other = new SeckillOrderHandoffRelay(
+                Mockito.mock(ISeckillVoucherService.class), handoffService, batchWriter,
+                redis, 100, 20, 1000, 100, 5000, 15, 60);
+        Thread first = new Thread(() -> relay.relayOneRound(Collections.singletonList(2L)));
+        first.start();
+        try {
+            org.junit.jupiter.api.Assertions.assertTrue(entered.await(3, TimeUnit.SECONDS));
+            other.relayOneRound(Collections.singletonList(2L));
+            Mockito.verify(handoffService, Mockito.times(1)).findFirst(2L, 100);
+        } finally {
+            release.countDown();
+            first.join(3000);
+        }
     }
 
     @Test

@@ -15,7 +15,10 @@ import org.springframework.data.redis.core.script.DefaultRedisScript;
 import org.springframework.scripting.support.ResourceScriptSource;
 import org.springframework.stereotype.Component;
 
+import java.time.LocalDateTime;
+import java.time.ZoneId;
 import java.util.ArrayList;
+import java.util.HashSet;
 import java.util.Arrays;
 import java.util.Collections;
 import java.util.List;
@@ -24,7 +27,10 @@ import java.util.UUID;
 import java.util.concurrent.TimeUnit;
 
 import static com.hmdp.utils.RedisConstants.SECKILL_ORDER_HANDOFF_QUARANTINE_KEY;
-import static com.hmdp.utils.RedisConstants.SECKILL_ORDER_HANDOFF_RELAY_LEASE_KEY;
+import static com.hmdp.utils.RedisConstants.SECKILL_ACTIVE_VOUCHERS_KEY;
+import static com.hmdp.utils.RedisConstants.SECKILL_RECOVERY_KEY;
+import static com.hmdp.utils.RedisConstants.seckillHandoffLeaseKey;
+import static com.hmdp.utils.RedisConstants.seckillRelayPausedKey;
 
 /** Continuously transfers Redis-accepted orders into the durable MySQL outbox. */
 @Slf4j
@@ -50,6 +56,7 @@ public class SeckillOrderHandoffRelay implements SmartLifecycle {
     private final long leaseMillis;
     private final long voucherRefreshMillis;
     private final String owner = UUID.randomUUID().toString();
+    private final Set<String> heldLeases = new HashSet<>();
     private volatile boolean running;
     private volatile Thread worker;
 
@@ -96,41 +103,43 @@ public class SeckillOrderHandoffRelay implements SmartLifecycle {
     }
 
     private void run() {
-        List<Long> voucherIds = Collections.emptyList();
         long refreshAt = 0L;
         long failureBackoff = initialFailureBackoffMillis;
         long idleSleep = idlePollMillis;
-        while (running) {
-            try {
-                if (!acquireOrRenewLease()) {
-                    idleSleep = idlePollMillis;
-                    sleep(idlePollMillis);
-                    continue;
+        try {
+            while (running) {
+                try {
+                    long now = System.currentTimeMillis();
+                    if (now >= refreshAt) {
+                        refreshVoucherRegistry(now);
+                        refreshAt = now + voucherRefreshMillis;
+                    }
+                    boolean handled = relayOneRound(loadVoucherIds(now));
+                    failureBackoff = initialFailureBackoffMillis;
+                    if (handled) {
+                        // 有数据：立即进入下一轮，并把空闲间隔重置为最短，保证高峰期吞吐。
+                        idleSleep = idlePollMillis;
+                    } else {
+                        // 连续空轮询：间隔逐次翻倍（20ms → … → 1s），避免空闲期按高峰节奏空转 Redis。
+                        sleep(idleSleep);
+                        idleSleep = nextIdleSleep(idleSleep);
+                    }
+                } catch (RuntimeException e) {
+                    log.error("Seckill handoff relay failed; batch remains in Redis", e);
+                    sleep(failureBackoff);
+                    failureBackoff = Math.min(maxFailureBackoffMillis, failureBackoff * 2L);
                 }
-                long now = System.currentTimeMillis();
-                if (now >= refreshAt) {
-                    voucherIds = loadVoucherIds();
-                    refreshAt = now + voucherRefreshMillis;
-                }
-                boolean handled = relayOneRound(voucherIds);
-                failureBackoff = initialFailureBackoffMillis;
-                if (handled) {
-                    // 有数据：立即进入下一轮，并把空闲间隔重置为最短，保证高峰期吞吐。
-                    idleSleep = idlePollMillis;
-                } else {
-                    // 连续空轮询：间隔逐次翻倍（20ms → … → 1s），避免空闲期按高峰节奏空转 Redis。
-                    sleep(idleSleep);
-                    idleSleep = nextIdleSleep(idleSleep);
-                }
-            } catch (RuntimeException e) {
-                log.error("Seckill handoff relay failed; batch remains in Redis", e);
-                sleep(failureBackoff);
-                failureBackoff = Math.min(maxFailureBackoffMillis, failureBackoff * 2L);
             }
+        } finally {
+            for (String key : heldLeases) {
+                try {
+                    redisTemplate.execute(UNLOCK_SCRIPT, Collections.singletonList(key), owner);
+                } catch (RuntimeException e) {
+                    log.warn("Could not release handoff lease {}", key, e);
+                }
+            }
+            heldLeases.clear();
         }
-        redisTemplate.execute(
-                UNLOCK_SCRIPT, Collections.singletonList(SECKILL_ORDER_HANDOFF_RELAY_LEASE_KEY),
-                owner);
     }
 
     long nextIdleSleep(long current) {
@@ -140,6 +149,14 @@ public class SeckillOrderHandoffRelay implements SmartLifecycle {
     boolean relayOneRound(List<Long> voucherIds) {
         boolean handled = false;
         for (Long voucherId : voucherIds) {
+            if (!acquireOrRenewLease(voucherId)) {
+                continue;
+            }
+            if (Boolean.TRUE.equals(redisTemplate.hasKey(SECKILL_RECOVERY_KEY + voucherId))) {
+                redisTemplate.opsForValue().set(seckillRelayPausedKey(voucherId),
+                        "1", 30, TimeUnit.SECONDS);
+                continue;
+            }
             Set<String> members = handoffService.findFirst(voucherId, batchSize);
             if (members == null || members.isEmpty()) {
                 continue;
@@ -194,28 +211,49 @@ public class SeckillOrderHandoffRelay implements SmartLifecycle {
                 member, String.valueOf(System.currentTimeMillis()), reason);
     }
 
-    private boolean acquireOrRenewLease() {
+    private boolean acquireOrRenewLease(Long voucherId) {
+        String key = seckillHandoffLeaseKey(voucherId);
         Boolean acquired = redisTemplate.opsForValue().setIfAbsent(
-                SECKILL_ORDER_HANDOFF_RELAY_LEASE_KEY, owner,
-                leaseMillis, TimeUnit.MILLISECONDS);
-        if (Boolean.TRUE.equals(acquired)) {
-            return true;
+                key, owner, leaseMillis, TimeUnit.MILLISECONDS);
+        if (!Boolean.TRUE.equals(acquired)) {
+            Long renewed = redisTemplate.execute(RENEW_SCRIPT,
+                    Collections.singletonList(key), owner, String.valueOf(leaseMillis));
+            if (!Long.valueOf(1L).equals(renewed)) {
+                heldLeases.remove(key);
+                return false;
+            }
         }
-        Long renewed = redisTemplate.execute(RENEW_SCRIPT,
-                Collections.singletonList(SECKILL_ORDER_HANDOFF_RELAY_LEASE_KEY),
-                owner, String.valueOf(leaseMillis));
-        return Long.valueOf(1L).equals(renewed);
+        heldLeases.add(key);
+        return true;
     }
 
-    private List<Long> loadVoucherIds() {
-        List<SeckillVoucher> vouchers = voucherService.list();
-        if (vouchers == null || vouchers.isEmpty()) {
+    private void refreshVoucherRegistry(long now) {
+        List<SeckillVoucher> vouchers = voucherService.lambdaQuery()
+                .gt(SeckillVoucher::getEndTime, LocalDateTime.now().minusMinutes(10)).list();
+        for (SeckillVoucher voucher : vouchers) {
+            if (voucher.getVoucherId() != null && voucher.getEndTime() != null) {
+                long score = voucher.getEndTime().plusMinutes(10).atZone(ZoneId.systemDefault())
+                        .toInstant().toEpochMilli();
+                redisTemplate.opsForZSet().add(SECKILL_ACTIVE_VOUCHERS_KEY,
+                        voucher.getVoucherId().toString(), score);
+            }
+        }
+        redisTemplate.opsForZSet().removeRangeByScore(
+                SECKILL_ACTIVE_VOUCHERS_KEY, Double.NEGATIVE_INFINITY, now);
+    }
+
+    private List<Long> loadVoucherIds(long now) {
+        Set<String> members = redisTemplate.opsForZSet().rangeByScore(
+                SECKILL_ACTIVE_VOUCHERS_KEY, now, Double.POSITIVE_INFINITY);
+        if (members == null || members.isEmpty()) {
             return Collections.emptyList();
         }
-        List<Long> ids = new ArrayList<>(vouchers.size());
-        for (SeckillVoucher voucher : vouchers) {
-            if (voucher.getVoucherId() != null) {
-                ids.add(voucher.getVoucherId());
+        List<Long> ids = new ArrayList<>(members.size());
+        for (String member : members) {
+            try {
+                ids.add(Long.valueOf(member));
+            } catch (NumberFormatException e) {
+                log.warn("Invalid active voucher id: {}", member);
             }
         }
         return ids;

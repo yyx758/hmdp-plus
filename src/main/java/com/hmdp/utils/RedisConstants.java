@@ -39,6 +39,7 @@ public class RedisConstants {
             "seckill:order:handoff:relay:lease";
     public static final String SECKILL_ORDER_HANDOFF_QUARANTINE_KEY =
             "seckill:order:handoff:quarantine";
+    public static final String SECKILL_ACTIVE_VOUCHERS_KEY = "seckill:active-vouchers";
     public static final String SECKILL_RECOVERY_KEY = "seckill:recovery:";
     public static final String SECKILL_RECONCILIATION_LEADER_KEY =
             SECKILL_RECOVERY_KEY + "all";
@@ -53,4 +54,12 @@ public class RedisConstants {
     public static final String FEED_KEY = "feed:";
     public static final String SHOP_GEO_KEY = "shop:geo:";
     public static final String USER_SIGN_KEY = "sign:";
+
+    public static String seckillHandoffLeaseKey(Long voucherId) {
+        return "seckill:{" + voucherId + "}:handoff:lease";
+    }
+
+    public static String seckillRelayPausedKey(Long voucherId) {
+        return "seckill:{" + voucherId + "}:relay:paused";
+    }
 }
