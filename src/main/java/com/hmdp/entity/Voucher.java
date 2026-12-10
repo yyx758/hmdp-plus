@@ -78,6 +78,9 @@ public class Voucher implements Serializable {
     @TableField(exist = false)
     private Integer stock;
 
+    @TableField(exist = false)
+    private String acceptanceMode;
+
     /**
      * 生效时间
      */

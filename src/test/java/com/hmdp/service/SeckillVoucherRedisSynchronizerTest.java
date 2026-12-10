@@ -63,6 +63,14 @@ class SeckillVoucherRedisSynchronizerTest {
     }
 
     @Test
+    void mysqlOutboxModeIsWrittenToMetadataAndLocalCache() {
+        synchronizer.synchronizeMetadata(voucher().setAcceptanceMode("mysql-outbox"), voucherInfo(1));
+        Mockito.verify(hashOperations).putAll(Mockito.eq("seckill:{2}:meta"),
+                Mockito.argThat(map -> "mysql-outbox".equals(map.get("acceptanceMode"))));
+        Mockito.verify(localCache).put(Mockito.argThat(value -> "mysql-outbox".equals(value.getAcceptanceMode())));
+    }
+
+    @Test
     void metadataUpdateDoesNotOverwriteRealtimeStock() {
         long before = System.currentTimeMillis();
 
@@ -120,6 +128,7 @@ class SeckillVoucherRedisSynchronizerTest {
         ArgumentCaptor<Map<Object, Object>> captor = ArgumentCaptor.forClass(Map.class);
         Mockito.verify(hashOperations).putAll(Mockito.eq("seckill:{2}:meta"), captor.capture());
         Map<Object, Object> metadata = captor.getValue();
+        assertEquals("redis-handoff", metadata.get("acceptanceMode"));
         assertEquals("2", metadata.get("voucherId"));
         assertEquals("10", metadata.get("shopId"));
         assertEquals(String.valueOf(toEpochMilli(beginTime)), metadata.get("beginTime"));

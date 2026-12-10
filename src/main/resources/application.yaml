@@ -180,7 +180,9 @@ hmdp:
         initial-backoff-seconds: ${HMDP_SECKILL_VOUCHER_CACHE_OUTBOX_INITIAL_BACKOFF_SECONDS:1}
         max-backoff-seconds: ${HMDP_SECKILL_VOUCHER_CACHE_OUTBOX_MAX_BACKOFF_SECONDS:300}
   seckill:
-    acceptance-mode: ${HMDP_SECKILL_ACCEPTANCE_MODE:redis-handoff}
+    accept:
+      wait-replicas: ${HMDP_SECKILL_ACCEPT_WAIT_REPLICAS:1}
+      wait-timeout-ms: ${HMDP_SECKILL_ACCEPT_WAIT_TIMEOUT_MS:50}
     receipt:
       retention-seconds: ${HMDP_SECKILL_RECEIPT_RETENTION_SECONDS:604800}
       cleanup-delay-ms: ${HMDP_SECKILL_RECEIPT_CLEANUP_DELAY_MS:60000}

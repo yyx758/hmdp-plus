@@ -64,6 +64,7 @@ class VoucherServiceImplTest {
         Mockito.verify(bloomFilter).put(9L);
         org.junit.jupiter.api.Assertions.assertEquals(9L, captor.getValue().getVoucherId());
         org.junit.jupiter.api.Assertions.assertEquals(20, captor.getValue().getStock());
+        org.junit.jupiter.api.Assertions.assertEquals("redis-handoff", captor.getValue().getAcceptanceMode());
     }
 
     @Test
@@ -105,6 +106,7 @@ class VoucherServiceImplTest {
         update.setVoucherId(2L);
         update.setStatus(2);
         update.setEndTime(newEnd);
+        update.setAcceptanceMode("mysql-outbox");
 
         Result result = voucherService.updateSeckillVoucher(update);
 
@@ -117,10 +119,29 @@ class VoucherServiceImplTest {
                 .publish(2L, "seckill-voucher-updated");
         org.junit.jupiter.api.Assertions.assertNull(captor.getValue().getStock());
         org.junit.jupiter.api.Assertions.assertEquals(newEnd, captor.getValue().getEndTime());
+        org.junit.jupiter.api.Assertions.assertEquals("mysql-outbox", captor.getValue().getAcceptanceMode());
+        Mockito.verify(seckillVoucherService).updateById(Mockito.argThat(value ->
+                "mysql-outbox".equals(value.getAcceptanceMode())));
         org.junit.jupiter.api.Assertions.assertEquals(2L, voucherCaptor.getValue().getId());
         org.junit.jupiter.api.Assertions.assertEquals(2, voucherCaptor.getValue().getStatus());
         Mockito.verify(redisSynchronizer, Mockito.never())
                 .synchronizeNewVoucher(
                         Mockito.any(SeckillVoucher.class), Mockito.any(Voucher.class));
     }
+    @Test
+    void invalidAcceptanceModesAreRejected() {
+        Voucher voucher = new Voucher().setStock(1).setBeginTime(LocalDateTime.now())
+                .setEndTime(LocalDateTime.now().plusHours(1)).setAcceptanceMode("invalid");
+        org.junit.jupiter.api.Assertions.assertThrows(IllegalArgumentException.class,
+                () -> voucherService.addSeckillVoucher(voucher));
+        Mockito.when(voucherMapper.selectById(2L)).thenReturn(new Voucher().setId(2L).setStatus(1));
+        Mockito.when(seckillVoucherService.getById(2L)).thenReturn(new SeckillVoucher()
+                .setVoucherId(2L).setBeginTime(LocalDateTime.now()).setEndTime(LocalDateTime.now().plusHours(1)));
+        SeckillVoucherUpdateDTO update = new SeckillVoucherUpdateDTO();
+        update.setVoucherId(2L);
+        update.setAcceptanceMode("invalid");
+        org.junit.jupiter.api.Assertions.assertFalse(voucherService.updateSeckillVoucher(update).getSuccess());
+        Mockito.verify(seckillVoucherService, Mockito.never()).updateById(Mockito.any());
+    }
+
 }

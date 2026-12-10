@@ -2,6 +2,7 @@
 services:
   app:
     environment:
+      HMDP_SECKILL_ACCEPT_WAIT_REPLICAS: "0"
       SPRING_PROFILES_ACTIVE: default
       SPRING_REDIS_SENTINEL_MASTER: null
       SPRING_REDIS_SENTINEL_NODES: null

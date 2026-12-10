@@ -57,5 +57,7 @@ public class SeckillVoucher implements Serializable {
      */
     private LocalDateTime updateTime;
 
+    private String acceptanceMode;
+
 
 }

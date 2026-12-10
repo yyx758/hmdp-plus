@@ -90,6 +90,7 @@ public class SeckillVoucherRedisSynchronizer {
         }
         metadata.put("beginTime", String.valueOf(toEpochMilli(voucher.getBeginTime())));
         metadata.put("endTime", String.valueOf(toEpochMilli(voucher.getEndTime())));
+        metadata.put("acceptanceMode", normalizeMode(voucher.getAcceptanceMode()));
         metadata.put("status", String.valueOf(voucherInfo.getStatus()));
         metadata.put("logicalExpireAt",
                 String.valueOf(nowMillis + TimeUnit.SECONDS.toMillis(logicalTtlSeconds)));
@@ -149,12 +150,17 @@ public class SeckillVoucherRedisSynchronizer {
         return time.atZone(ZoneId.systemDefault()).toInstant().toEpochMilli();
     }
 
+    private String normalizeMode(String mode) {
+        return mode == null || mode.isBlank() ? "redis-handoff" : mode;
+    }
+
     private SeckillVoucherCacheDTO toCacheDTO(SeckillVoucher voucher, Voucher voucherInfo) {
         return new SeckillVoucherCacheDTO()
                 .setVoucherId(voucher.getVoucherId())
                 .setShopId(voucherInfo.getShopId())
                 .setBeginTime(voucher.getBeginTime())
                 .setEndTime(voucher.getEndTime())
-                .setStatus(voucherInfo.getStatus());
+                .setStatus(voucherInfo.getStatus())
+                .setAcceptanceMode(normalizeMode(voucher.getAcceptanceMode()));
     }
 }

@@ -94,6 +94,14 @@ class SeckillVoucherCacheServiceTest {
     }
 
     @Test
+    void redisModeIsCarriedIntoCachedVoucher() {
+        Map<Object, Object> metadata = redisMetadata(System.currentTimeMillis() + 60_000);
+        metadata.put("acceptanceMode", "mysql-outbox");
+        Mockito.when(hashOperations.entries("seckill:{2}:meta")).thenReturn(metadata);
+        assertEquals("mysql-outbox", service(Runnable::run).queryById(2L).getAcceptanceMode());
+    }
+
+    @Test
     void cachedNullShortCircuitsDatabaseLookup() {
         Mockito.when(hashOperations.entries("seckill:{2}:meta"))
                 .thenReturn(Collections.emptyMap());

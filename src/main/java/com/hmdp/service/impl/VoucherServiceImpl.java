@@ -95,6 +95,7 @@ public class VoucherServiceImpl extends ServiceImpl<VoucherMapper, Voucher> impl
         SeckillVoucher seckillVoucher = new SeckillVoucher();
         seckillVoucher.setVoucherId(voucher.getId());
         seckillVoucher.setStock(voucher.getStock());
+        seckillVoucher.setAcceptanceMode(voucher.getAcceptanceMode() == null ? "redis-handoff" : voucher.getAcceptanceMode());
         seckillVoucher.setBeginTime(voucher.getBeginTime());
         seckillVoucher.setEndTime(voucher.getEndTime());
         if (!seckillVoucherService.save(seckillVoucher)) {
@@ -135,16 +136,21 @@ public class VoucherServiceImpl extends ServiceImpl<VoucherMapper, Voucher> impl
             return Result.fail("秒杀券状态只能是1、2或3");
         }
 
+        if (update.getAcceptanceMode() != null && !validMode(update.getAcceptanceMode())) {
+            return Result.fail("受理模式只能是redis-handoff或mysql-outbox");
+        }
+
         Voucher voucherPatch = buildVoucherPatch(update);
         if (hasVoucherChanges(update) && !updateById(voucherPatch)) {
             throw new IllegalStateException("修改优惠券失败");
         }
 
-        if (update.getBeginTime() != null || update.getEndTime() != null) {
+        if (update.getBeginTime() != null || update.getEndTime() != null || update.getAcceptanceMode() != null) {
             SeckillVoucher seckillPatch = new SeckillVoucher()
                     .setVoucherId(voucherId)
                     .setBeginTime(update.getBeginTime())
-                    .setEndTime(update.getEndTime());
+                    .setEndTime(update.getEndTime())
+                    .setAcceptanceMode(update.getAcceptanceMode());
             if (!seckillVoucherService.updateById(seckillPatch)) {
                 throw new IllegalStateException("修改秒杀活动时间失败");
             }
@@ -153,7 +159,8 @@ public class VoucherServiceImpl extends ServiceImpl<VoucherMapper, Voucher> impl
         SeckillVoucher updatedSeckillVoucher = new SeckillVoucher()
                 .setVoucherId(voucherId)
                 .setBeginTime(beginTime)
-                .setEndTime(endTime);
+                .setEndTime(endTime)
+                .setAcceptanceMode(update.getAcceptanceMode() == null ? oldSeckillVoucher.getAcceptanceMode() : update.getAcceptanceMode());
         Integer updatedStatus = update.getStatus() == null
                 ? oldVoucher.getStatus() : update.getStatus();
         Voucher updatedVoucherInfo = new Voucher()
@@ -164,7 +171,8 @@ public class VoucherServiceImpl extends ServiceImpl<VoucherMapper, Voucher> impl
         SeckillVoucher rollbackMetadata = new SeckillVoucher()
                 .setVoucherId(voucherId)
                 .setBeginTime(oldSeckillVoucher.getBeginTime())
-                .setEndTime(oldSeckillVoucher.getEndTime());
+                .setEndTime(oldSeckillVoucher.getEndTime())
+                .setAcceptanceMode(oldSeckillVoucher.getAcceptanceMode());
         registerRollbackCompensation(
                 () -> seckillVoucherRedisSynchronizer.synchronizeMetadata(
                         rollbackMetadata, oldVoucher));
@@ -268,6 +276,9 @@ public class VoucherServiceImpl extends ServiceImpl<VoucherMapper, Voucher> impl
         if (voucher == null) {
             throw new IllegalArgumentException("秒杀券不能为空");
         }
+        if (voucher.getAcceptanceMode() != null && !validMode(voucher.getAcceptanceMode())) {
+            throw new IllegalArgumentException("受理模式只能是redis-handoff或mysql-outbox");
+        }
         if (voucher.getStock() == null || voucher.getStock() < 0) {
             throw new IllegalArgumentException("秒杀券库存不能为空且不能小于0");
         }
@@ -275,6 +286,10 @@ public class VoucherServiceImpl extends ServiceImpl<VoucherMapper, Voucher> impl
                 || !voucher.getBeginTime().isBefore(voucher.getEndTime())) {
             throw new IllegalArgumentException("秒杀开始时间必须早于结束时间");
         }
+    }
+
+    private boolean validMode(String mode) {
+        return "redis-handoff".equals(mode) || "mysql-outbox".equals(mode);
     }
 
     private void registerRollbackCompensation(Runnable compensation) {

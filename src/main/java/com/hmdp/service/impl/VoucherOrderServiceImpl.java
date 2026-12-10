@@ -19,6 +19,7 @@ import com.hmdp.service.ISeckillTopBuyerService;
 import com.hmdp.service.IUserNotificationService;
 import com.hmdp.service.IVoucherOrderService;
 import com.hmdp.service.SeckillOrderHandoffService;
+import com.hmdp.service.SeckillAcceptanceRedisExecutor;
 import com.hmdp.service.SeckillOrderOutboxService;
 import com.hmdp.service.SeckillOrderReceiptService;
 import com.hmdp.service.SeckillVoucherCacheService;
@@ -26,7 +27,6 @@ import com.hmdp.service.OrderIdGenerator;
 import com.hmdp.utils.UserHolder;
 import lombok.extern.slf4j.Slf4j;
 import org.springframework.core.io.ClassPathResource;
-import org.springframework.beans.factory.annotation.Value;
 import org.springframework.dao.DataAccessException;
 import org.springframework.data.redis.core.StringRedisTemplate;
 import org.springframework.data.redis.core.script.DefaultRedisScript;
@@ -79,8 +79,8 @@ public class VoucherOrderServiceImpl
     private IUserNotificationService userNotificationService;
     @Resource
     private SeckillMetrics seckillMetrics;
-    @Value("${hmdp.seckill.acceptance-mode:redis-handoff}")
-    private String acceptanceMode = "redis-handoff";
+    @Resource
+    private SeckillAcceptanceRedisExecutor acceptanceRedisExecutor;
 
     @Override
     public Result seckillVoucher(Long voucherId, String accessToken) {
@@ -98,19 +98,22 @@ public class VoucherOrderServiceImpl
         long orderId = orderIdGenerator.nextId();
         boolean tokenEnabled = seckillAccessTokenService.isEnabled();
         Long code;
+        boolean mysqlOutbox = "mysql-outbox".equalsIgnoreCase(voucher.getAcceptanceMode());
+        SeckillAcceptanceRedisExecutor.AcceptanceResult acceptance = null;
         try {
-            code = stringRedisTemplate.execute(
-                    SECKILL_SCRIPT,
-                    Arrays.asList(SeckillKeys.stock(voucherId), SeckillKeys.buyers(voucherId),
+            java.util.List<String> keys = Arrays.asList(SeckillKeys.stock(voucherId), SeckillKeys.buyers(voucherId),
                             SeckillKeys.meta(voucherId), SeckillKeys.access(voucherId, userId),
                             SeckillKeys.handoff(voucherId), SeckillKeys.recovery(voucherId),
                             SeckillKeys.accepted(voucherId), SeckillKeys.acceptedUser(voucherId),
-                            SeckillKeys.acceptedAudit(voucherId)),
-                    voucherId.toString(),
-                    userId.toString(),
-                    String.valueOf(orderId),
-                    accessToken == null ? "" : accessToken,
-                    tokenEnabled ? "1" : "0");
+                            SeckillKeys.acceptedAudit(voucherId));
+            String[] args = {voucherId.toString(), userId.toString(), String.valueOf(orderId),
+                    accessToken == null ? "" : accessToken, tokenEnabled ? "1" : "0"};
+            if (mysqlOutbox) {
+                code = stringRedisTemplate.execute(SECKILL_SCRIPT, keys, (Object[]) args);
+            } else {
+                acceptance = acceptanceRedisExecutor.execute(SECKILL_SCRIPT, keys, args);
+                code = acceptance == null ? null : acceptance.luaCode();
+            }
         } catch (RuntimeException e) {
             log.error("执行秒杀Lua时Redis连接中断，结果无法确认，orderId={}", orderId, e);
             seckillMetrics.record(SeckillMetrics.UNCONFIRMED);
@@ -135,19 +138,24 @@ public class VoucherOrderServiceImpl
             return Result.fail(resolveFailureMessage(code.intValue()));
         }
 
-        if ("mysql-outbox".equalsIgnoreCase(acceptanceMode)) {
+        if (!mysqlOutbox && acceptance.replicasAcked() >= 0
+                && acceptance.replicasAcked() < acceptanceRedisExecutor.getWaitReplicas()) {
+            seckillMetrics.recordReplicaUnconfirmed();
+            seckillMetrics.record(SeckillMetrics.UNCONFIRMED);
+            return Result.ok(new SeckillOrderStatusDTO().setOrderId(orderId).setVoucherId(voucherId)
+                    .setStatus(SeckillOrderStatus.UNKNOWN.name()).setMessage("结果确认中，请按订单号查询"));
+        }
+
+        if (mysqlOutbox) {
             try {
                 SeckillOrderOutboxEvent event =
                         outboxService.accept(orderId, voucherId, userId, false);
                 outboxService.completeHandoff(event);
             } catch (RuntimeException e) {
                 log.error("写入秒杀订单Outbox失败，等待Handoff确认，orderId={}", orderId, e);
-                return Result.ok(
-                        new SeckillOrderStatusDTO()
-                                .setOrderId(orderId)
-                            .setVoucherId(voucherId)
-                                .setStatus(SeckillOrderStatus.PROCESSING.name())
-                                .setMessage("资格已锁定，订单处理中"));
+                seckillMetrics.record(SeckillMetrics.UNCONFIRMED);
+                return Result.ok(new SeckillOrderStatusDTO().setOrderId(orderId).setVoucherId(voucherId)
+                        .setStatus(SeckillOrderStatus.UNKNOWN.name()).setMessage("结果确认中，请按订单号查询"));
             }
         }
         return Result.ok(new SeckillOrderStatusDTO()

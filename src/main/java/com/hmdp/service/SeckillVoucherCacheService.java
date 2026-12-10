@@ -203,7 +203,8 @@ public class SeckillVoucherCacheService {
                     .setShopId(parseLong(metadata.get("shopId")))
                     .setBeginTime(fromEpochMilli(beginTime))
                     .setEndTime(fromEpochMilli(endTime))
-                    .setStatus(status);
+                    .setStatus(status)
+                    .setAcceptanceMode(metadata.get("acceptanceMode") == null ? null : metadata.get("acceptanceMode").toString());
             return new RedisCacheEntry(data, logicalExpireAt == null ? 0L : logicalExpireAt);
         } catch (RuntimeException e) {
             log.warn("秒杀券Redis元数据格式异常，将进入加锁重建，voucherId={}", voucherId, e);
@@ -230,7 +231,8 @@ public class SeckillVoucherCacheService {
                 .setShopId(voucher.getShopId())
                 .setBeginTime(seckillVoucher.getBeginTime())
                 .setEndTime(seckillVoucher.getEndTime())
-                .setStatus(voucher.getStatus());
+                .setStatus(voucher.getStatus())
+                .setAcceptanceMode(seckillVoucher.getAcceptanceMode());
     }
 
     private LocalDateTime fromEpochMilli(long epochMilli) {

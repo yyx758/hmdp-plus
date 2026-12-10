@@ -29,10 +29,12 @@ public class SeckillMetrics {
     public static final String OTHER = "other";
 
     private final MeterRegistry registry;
+    private final Counter replicaUnconfirmed;
     private final Map<String, Counter> counters = new ConcurrentHashMap<>();
 
     public SeckillMetrics(MeterRegistry registry) {
         this.registry = registry;
+        this.replicaUnconfirmed = registry.counter("seckill.accept.replica_unconfirmed");
     }
 
     public void record(String result) {
@@ -41,6 +43,10 @@ public class SeckillMetrics {
                         .tag("result", r)
                         .register(registry))
                 .increment();
+    }
+
+    public void recordReplicaUnconfirmed() {
+        replicaUnconfirmed.increment();
     }
 
     /** seckill.lua 返回码 → result 标签。 */

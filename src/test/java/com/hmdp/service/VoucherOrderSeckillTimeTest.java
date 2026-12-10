@@ -39,6 +39,8 @@ class VoucherOrderSeckillTimeTest {
 
     private VoucherOrderServiceImpl service;
     private StringRedisTemplate redisTemplate;
+    private SeckillAcceptanceRedisExecutor acceptanceExecutor;
+    private SeckillVoucherCacheDTO voucher;
     private ISeckillAccessTokenService accessTokenService;
     private SeckillOrderOutboxService outboxService;
     private SeckillOrderOutboxMapper outboxMapper;
@@ -51,6 +53,8 @@ class VoucherOrderSeckillTimeTest {
     void setUp() {
         service = new VoucherOrderServiceImpl();
         redisTemplate = Mockito.mock(StringRedisTemplate.class);
+        acceptanceExecutor = Mockito.mock(SeckillAcceptanceRedisExecutor.class);
+        Mockito.when(acceptanceExecutor.getWaitReplicas()).thenReturn(1);
         valueOperations = Mockito.mock(ValueOperations.class);
         hashOperations = Mockito.mock(HashOperations.class);
         Mockito.when(redisTemplate.opsForValue()).thenReturn(valueOperations);
@@ -64,11 +68,12 @@ class VoucherOrderSeckillTimeTest {
 
         Mockito.when(orderIdGenerator.nextId()).thenReturn(1001L);
         Mockito.when(accessTokenService.isEnabled()).thenReturn(true);
-        Mockito.when(cacheService.queryById(2L)).thenReturn(new SeckillVoucherCacheDTO()
+        voucher = new SeckillVoucherCacheDTO()
                 .setVoucherId(2L)
                 .setStatus(1)
                 .setBeginTime(LocalDateTime.now().minusHours(1))
-                .setEndTime(LocalDateTime.now().plusHours(1)));
+                .setEndTime(LocalDateTime.now().plusHours(1));
+        Mockito.when(cacheService.queryById(2L)).thenReturn(voucher);
 
         ReflectionTestUtils.setField(service, "stringRedisTemplate", redisTemplate);
         ReflectionTestUtils.setField(service, "orderIdGenerator", orderIdGenerator);
@@ -77,7 +82,7 @@ class VoucherOrderSeckillTimeTest {
         ReflectionTestUtils.setField(service, "outboxService", outboxService);
         ReflectionTestUtils.setField(service, "outboxMapper", outboxMapper);
         ReflectionTestUtils.setField(service, "baseMapper", voucherOrderMapper);
-        ReflectionTestUtils.setField(service, "acceptanceMode", "redis-handoff");
+        ReflectionTestUtils.setField(service, "acceptanceRedisExecutor", acceptanceExecutor);
         meterRegistry = new SimpleMeterRegistry();
         ReflectionTestUtils.setField(service, "seckillMetrics", new SeckillMetrics(meterRegistry));
 
@@ -98,7 +103,7 @@ class VoucherOrderSeckillTimeTest {
         Result result = service.seckillVoucher(2L, "access-token");
 
         assertFalse(result.getSuccess());
-        Mockito.verify(redisTemplate).execute(
+        Mockito.verify(acceptanceExecutor).execute(
                 any(RedisScript.class), eq(java.util.Arrays.asList("seckill:{2}:stock", "seckill:{2}:buyers", "seckill:{2}:meta", "seckill:{2}:access:7", "seckill:{2}:handoff", "seckill:{2}:recovery", "seckill:{2}:accepted", "seckill:{2}:accepted:user", "seckill:{2}:accepted:audit")),
                 eq("2"), eq("7"), eq("1001"), eq("access-token"), eq("1"));
     }
@@ -124,9 +129,8 @@ class VoucherOrderSeckillTimeTest {
         service.seckillVoucher(2L, "access-token");
         mockLuaResult(2L);
         service.seckillVoucher(2L, "access-token");
-        Mockito.when(redisTemplate.execute(
-                any(RedisScript.class), eq(java.util.Arrays.asList("seckill:{2}:stock", "seckill:{2}:buyers", "seckill:{2}:meta", "seckill:{2}:access:7", "seckill:{2}:handoff", "seckill:{2}:recovery", "seckill:{2}:accepted", "seckill:{2}:accepted:user", "seckill:{2}:accepted:audit")),
-                anyString(), anyString(), anyString(), anyString(), anyString()))
+        Mockito.when(acceptanceExecutor.execute(
+                any(RedisScript.class), any(), anyString(), anyString(), anyString(), anyString(), anyString()))
                 .thenThrow(new RedisConnectionFailureException("connection reset"));
         service.seckillVoucher(2L, "access-token");
 
@@ -156,9 +160,8 @@ class VoucherOrderSeckillTimeTest {
 
     @Test
     void returnsUnconfirmedWhenRedisDisconnectsDuringLuaExecution() {
-        Mockito.when(redisTemplate.execute(
-                any(RedisScript.class), eq(java.util.Arrays.asList("seckill:{2}:stock", "seckill:{2}:buyers", "seckill:{2}:meta", "seckill:{2}:access:7", "seckill:{2}:handoff", "seckill:{2}:recovery", "seckill:{2}:accepted", "seckill:{2}:accepted:user", "seckill:{2}:accepted:audit")),
-                anyString(), anyString(), anyString(), anyString(), anyString()))
+        Mockito.when(acceptanceExecutor.execute(
+                any(RedisScript.class), any(), anyString(), anyString(), anyString(), anyString(), anyString()))
                 .thenThrow(new RedisConnectionFailureException("redis down"));
 
         Result result = service.seckillVoucher(2L, "access-token");
@@ -293,13 +296,84 @@ class VoucherOrderSeckillTimeTest {
         assertEquals(null, result.getData());
     }
 
-    @SuppressWarnings("unchecked")
     private void mockLuaResult(Long result) {
-        Mockito.when(redisTemplate.execute(
-                any(RedisScript.class), eq(java.util.Arrays.asList("seckill:{2}:stock", "seckill:{2}:buyers", "seckill:{2}:meta", "seckill:{2}:access:7", "seckill:{2}:handoff", "seckill:{2}:recovery", "seckill:{2}:accepted", "seckill:{2}:accepted:user", "seckill:{2}:accepted:audit")),
+        Mockito.when(acceptanceExecutor.execute(any(RedisScript.class), any(),
                 anyString(), anyString(), anyString(), anyString(), anyString()))
-                .thenReturn(result);
+                .thenReturn(new SeckillAcceptanceRedisExecutor.AcceptanceResult(result, 1));
     }
+
+    @Test
+    void insufficientReplicasReturnsUnknownAndCountsIt() {
+        Mockito.when(acceptanceExecutor.execute(any(RedisScript.class), any(),
+                anyString(), anyString(), anyString(), anyString(), anyString()))
+                .thenReturn(new SeckillAcceptanceRedisExecutor.AcceptanceResult(0L, 0));
+        Result result = service.seckillVoucher(2L, "access-token");
+        SeckillOrderStatusDTO status = (SeckillOrderStatusDTO) result.getData();
+        assertEquals("UNKNOWN", status.getStatus());
+        assertEquals(1001L, status.getOrderId());
+        assertEquals(2L, status.getVoucherId());
+        assertEquals(1.0, meterRegistry.get("seckill.accept.replica_unconfirmed").counter().count());
+    }
+
+    @Test
+    void noReplicasWriteRejectionIsUnconfirmed() {
+        Mockito.when(acceptanceExecutor.execute(any(RedisScript.class), any(),
+                anyString(), anyString(), anyString(), anyString(), anyString()))
+                .thenThrow(new RedisConnectionFailureException("NOREPLICAS"));
+        Result result = service.seckillVoucher(2L, "access-token");
+        assertFalse(result.getSuccess());
+        assertEquals("UNKNOWN", ((SeckillOrderStatusDTO) result.getData()).getStatus());
+        assertEquals(1.0, attempts("unconfirmed"));
+    }
+
+    @Test
+    void mysqlOutboxVoucherUsesSynchronousOutbox() {
+        voucher.setAcceptanceMode("mysql-outbox");
+        Mockito.when(redisTemplate.execute(any(RedisScript.class), any(),
+                anyString(), anyString(), anyString(), anyString(), anyString())).thenReturn(0L);
+        SeckillOrderOutboxEvent event = SeckillOrderOutboxEvent.pending(1001L, 2L, 7L, false);
+        Mockito.when(outboxService.accept(1001L, 2L, 7L, false)).thenReturn(event);
+        Result result = service.seckillVoucher(2L, "access-token");
+        assertTrue(result.getSuccess());
+        Mockito.verify(outboxService).completeHandoff(event);
+        Mockito.verifyNoInteractions(acceptanceExecutor);
+    }
+    @Test
+    void mysqlOutboxAcceptFailureReturnsUnconfirmed() {
+        voucher.setAcceptanceMode("mysql-outbox");
+        Mockito.when(redisTemplate.execute(any(RedisScript.class), any(),
+                anyString(), anyString(), anyString(), anyString(), anyString())).thenReturn(0L);
+        Mockito.when(outboxService.accept(1001L, 2L, 7L, false))
+                .thenThrow(new IllegalStateException("database unavailable"));
+
+        assertOutboxFailureIsUnconfirmed(service.seckillVoucher(2L, "access-token"));
+        Mockito.verify(outboxService, Mockito.never()).completeHandoff(any());
+    }
+
+    @Test
+    void mysqlOutboxHandoffCompletionFailureReturnsUnconfirmed() {
+        voucher.setAcceptanceMode("mysql-outbox");
+        Mockito.when(redisTemplate.execute(any(RedisScript.class), any(),
+                anyString(), anyString(), anyString(), anyString(), anyString())).thenReturn(0L);
+        SeckillOrderOutboxEvent event = SeckillOrderOutboxEvent.pending(1001L, 2L, 7L, false);
+        Mockito.when(outboxService.accept(1001L, 2L, 7L, false)).thenReturn(event);
+        Mockito.doThrow(new IllegalStateException("handoff completion failed"))
+                .when(outboxService).completeHandoff(event);
+
+        assertOutboxFailureIsUnconfirmed(service.seckillVoucher(2L, "access-token"));
+    }
+
+    private void assertOutboxFailureIsUnconfirmed(Result result) {
+        assertTrue(result.getSuccess());
+        SeckillOrderStatusDTO status = (SeckillOrderStatusDTO) result.getData();
+        assertEquals(1001L, status.getOrderId());
+        assertEquals(2L, status.getVoucherId());
+        assertEquals("UNKNOWN", status.getStatus());
+        assertEquals("结果确认中，请按订单号查询", status.getMessage());
+        assertEquals(1.0, attempts("unconfirmed"));
+        assertEquals(0.0, meterRegistry.get("seckill.accept.replica_unconfirmed").counter().count());
+    }
+
     @Test
     void mysqlMissUsesVoucherScopedReceiptAndIncludesVoucherId() {
         Mockito.when(hashOperations.get("seckill:{2}:accepted", "1001"))

@@ -25,4 +25,6 @@ public class SeckillVoucherCacheDTO {
     private LocalDateTime endTime;
 
     private Integer status;
+
+    private String acceptanceMode;
 }

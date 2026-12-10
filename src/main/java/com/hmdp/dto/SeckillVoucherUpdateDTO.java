@@ -14,6 +14,8 @@ public class SeckillVoucherUpdateDTO {
 
     private Long voucherId;
 
+    private String acceptanceMode;
+
     private String title;
 
     private String subTitle;
