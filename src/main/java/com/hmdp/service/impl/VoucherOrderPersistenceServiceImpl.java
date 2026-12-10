@@ -3,6 +3,7 @@ package com.hmdp.service.impl;
 import com.hmdp.entity.VoucherOrder;
 import com.hmdp.exception.DatabaseStockMismatchException;
 import com.hmdp.exception.OrderIdConflictException;
+import com.hmdp.exception.OrderIdentityConflictException;
 import com.hmdp.mapper.VoucherOrderMapper;
 import com.hmdp.service.IVoucherOrderPersistenceService;
 import org.springframework.stereotype.Service;
@@ -80,8 +81,7 @@ public class VoucherOrderPersistenceServiceImpl implements IVoucherOrderPersiste
             if (persisted != null) {
                 if (!order.getUserId().equals(persisted.getUserId())
                         || !order.getVoucherId().equals(persisted.getVoucherId())) {
-                    throw new IllegalStateException("订单ID对应的用户或优惠券不一致，orderId="
-                            + order.getId());
+                    throw new OrderIdentityConflictException(order.getId());
                 }
                 continue;
             }

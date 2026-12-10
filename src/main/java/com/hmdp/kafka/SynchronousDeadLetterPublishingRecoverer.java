@@ -7,6 +7,7 @@ import org.springframework.kafka.KafkaException;
 import org.springframework.kafka.core.KafkaOperations;
 import org.springframework.kafka.listener.DeadLetterPublishingRecoverer;
 
+import java.util.Map;
 import java.util.concurrent.ExecutionException;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.TimeoutException;
@@ -30,10 +31,26 @@ public class SynchronousDeadLetterPublishingRecoverer
             BiFunction<ConsumerRecord<?, ?>, Exception, TopicPartition> destinationResolver,
             long sendTimeoutSeconds) {
         super(kafkaOperations, destinationResolver);
+        this.sendTimeoutSeconds = requirePositive(sendTimeoutSeconds);
+    }
+
+    /**
+     * 按值类型选择模板：反序列化失败的记录会被还原成原始 byte[]，需要一个 ByteArraySerializer 模板。
+     * 传入的 Map 必须保持插入顺序，且 byte[] 排在 Object 之前。
+     */
+    public SynchronousDeadLetterPublishingRecoverer(
+            Map<Class<?>, KafkaOperations<? extends Object, ? extends Object>> templates,
+            BiFunction<ConsumerRecord<?, ?>, Exception, TopicPartition> destinationResolver,
+            long sendTimeoutSeconds) {
+        super(templates, destinationResolver);
+        this.sendTimeoutSeconds = requirePositive(sendTimeoutSeconds);
+    }
+
+    private static long requirePositive(long sendTimeoutSeconds) {
         if (sendTimeoutSeconds <= 0) {
             throw new IllegalArgumentException("DLT send timeout must be positive");
         }
-        this.sendTimeoutSeconds = sendTimeoutSeconds;
+        return sendTimeoutSeconds;
     }
 
     @Override

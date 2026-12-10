@@ -21,7 +21,7 @@ import org.springframework.kafka.core.KafkaTemplate;
 import org.springframework.kafka.core.ProducerFactory;
 import org.springframework.kafka.listener.ContainerProperties;
 import org.springframework.kafka.listener.DefaultErrorHandler;
-import org.springframework.kafka.support.serializer.JsonDeserializer;
+import org.springframework.kafka.support.serializer.ErrorHandlingDeserializer;
 import org.springframework.util.backoff.FixedBackOff;
 
 import java.util.HashMap;
@@ -77,6 +77,8 @@ public class SeckillVoucherCacheKafkaConfig {
                     @Qualifier("seckillVoucherCacheKafkaTemplate")
                     KafkaTemplate<String, SeckillVoucherLocalCacheInvalidationMessage>
                             kafkaTemplate,
+                    @Qualifier("deadLetterBytesKafkaTemplate")
+                    KafkaTemplate<String, byte[]> bytesTemplate,
                     @Value("${hmdp.kafka.seckill-voucher-cache.dlt-topic}") String dltTopic,
                     @Value("${hmdp.kafka.seckill-voucher-cache.dlt-send-timeout-seconds:10}")
                     long dltSendTimeoutSeconds,
@@ -90,16 +92,15 @@ public class SeckillVoucherCacheKafkaConfig {
                 new HashMap<>(kafkaProperties.buildConsumerProperties());
         properties.put(ConsumerConfig.ENABLE_AUTO_COMMIT_CONFIG, false);
 
-        JsonDeserializer<SeckillVoucherLocalCacheInvalidationMessage> valueDeserializer =
-                new JsonDeserializer<>(SeckillVoucherLocalCacheInvalidationMessage.class);
-        valueDeserializer.addTrustedPackages("com.hmdp.kafka.message");
+        ErrorHandlingDeserializer<SeckillVoucherLocalCacheInvalidationMessage> valueDeserializer =
+                KafkaDeadLetterConfig.jsonValueDeserializer(SeckillVoucherLocalCacheInvalidationMessage.class);
         DefaultKafkaConsumerFactory<String, SeckillVoucherLocalCacheInvalidationMessage>
                 consumerFactory = new DefaultKafkaConsumerFactory<>(
                         properties, new StringDeserializer(), valueDeserializer);
 
         SynchronousDeadLetterPublishingRecoverer recoverer =
                 new SynchronousDeadLetterPublishingRecoverer(
-                        kafkaTemplate,
+                        KafkaDeadLetterConfig.deadLetterTemplates(bytesTemplate, kafkaTemplate),
                         (record, exception) -> new TopicPartition(dltTopic, record.partition()),
                         dltSendTimeoutSeconds);
         DefaultErrorHandler errorHandler = new DefaultErrorHandler(

@@ -22,7 +22,7 @@ import org.springframework.kafka.core.KafkaTemplate;
 import org.springframework.kafka.core.ProducerFactory;
 import org.springframework.kafka.listener.ContainerProperties;
 import org.springframework.kafka.listener.DefaultErrorHandler;
-import org.springframework.kafka.support.serializer.JsonDeserializer;
+import org.springframework.kafka.support.serializer.ErrorHandlingDeserializer;
 import org.springframework.scheduling.annotation.EnableScheduling;
 import org.springframework.util.backoff.FixedBackOff;
 
@@ -74,6 +74,8 @@ public class ShopCacheKafkaConfig {
                     KafkaProperties kafkaProperties,
                     @Qualifier("shopCacheKafkaTemplate")
                     KafkaTemplate<String, ShopCacheInvalidationMessage> kafkaTemplate,
+                    @Qualifier("deadLetterBytesKafkaTemplate")
+                    KafkaTemplate<String, byte[]> bytesTemplate,
                     @Value("${hmdp.kafka.shop-cache.dlt-topic}") String dltTopic,
                     @Value("${hmdp.kafka.shop-cache.dlt-send-timeout-seconds:10}")
                     long dltSendTimeoutSeconds,
@@ -83,9 +85,8 @@ public class ShopCacheKafkaConfig {
         Map<String, Object> properties = new HashMap<>(kafkaProperties.buildConsumerProperties());
         properties.put(ConsumerConfig.ENABLE_AUTO_COMMIT_CONFIG, false);
 
-        JsonDeserializer<ShopCacheInvalidationMessage> valueDeserializer =
-                new JsonDeserializer<>(ShopCacheInvalidationMessage.class);
-        valueDeserializer.addTrustedPackages("com.hmdp.kafka.message");
+        ErrorHandlingDeserializer<ShopCacheInvalidationMessage> valueDeserializer =
+                KafkaDeadLetterConfig.jsonValueDeserializer(ShopCacheInvalidationMessage.class);
 
         DefaultKafkaConsumerFactory<String, ShopCacheInvalidationMessage> consumerFactory =
                 new DefaultKafkaConsumerFactory<>(
@@ -96,7 +97,7 @@ public class ShopCacheKafkaConfig {
 
         SynchronousDeadLetterPublishingRecoverer recoverer =
                 new SynchronousDeadLetterPublishingRecoverer(
-                kafkaTemplate,
+                        KafkaDeadLetterConfig.deadLetterTemplates(bytesTemplate, kafkaTemplate),
                 (record, exception) -> new TopicPartition(dltTopic, record.partition()),
                 dltSendTimeoutSeconds
                 );

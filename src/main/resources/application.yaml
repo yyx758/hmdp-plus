@@ -39,6 +39,8 @@ spring:
         max.in.flight.requests.per.connection: 5
         delivery.timeout.ms: 120000
         request.timeout.ms: 30000
+        # 不写 __TypeId__ 头：消费端由监听方决定目标类型，消息类改名或换包不会导致消费失败。
+        spring.json.add.type.headers: false
     consumer:
       enable-auto-commit: false
       # A new per-JVM group replays retained invalidations before serving from a persisted Redis L2.
@@ -100,9 +102,15 @@ hmdp:
       min-in-sync-replicas: ${HMDP_SECKILL_ORDER_MIN_IN_SYNC_REPLICAS:2}
       consumer-concurrency: ${HMDP_SECKILL_ORDER_CONSUMER_CONCURRENCY:6}
       consumer-max-poll-records: ${HMDP_SECKILL_ORDER_CONSUMER_MAX_POLL_RECORDS:100}
-      retry-attempts: ${HMDP_SECKILL_ORDER_RETRY_ATTEMPTS:3}
-      retry-backoff-ms: ${HMDP_SECKILL_ORDER_RETRY_BACKOFF_MS:1000}
+      # 永久错误（字段缺失、订单冲突、库存不一致、反序列化失败）直接进 DLT；
+      # 其余异常视为临时故障，按指数退避无限重试，单次上限须远小于 max.poll.interval.ms。
+      retry-initial-backoff-ms: ${HMDP_SECKILL_ORDER_RETRY_INITIAL_BACKOFF_MS:1000}
+      retry-backoff-multiplier: ${HMDP_SECKILL_ORDER_RETRY_BACKOFF_MULTIPLIER:2.0}
+      retry-max-backoff-ms: ${HMDP_SECKILL_ORDER_RETRY_MAX_BACKOFF_MS:10000}
       dlt-send-timeout-seconds: ${HMDP_SECKILL_ORDER_DLT_SEND_TIMEOUT_SECONDS:10}
+      # DLT 由独立工厂逐条消费，失败只原地重试，不会回流到 DLT。
+      dlt-consumer-concurrency: ${HMDP_SECKILL_ORDER_DLT_CONSUMER_CONCURRENCY:1}
+      dlt-retry-max-backoff-ms: ${HMDP_SECKILL_ORDER_DLT_RETRY_MAX_BACKOFF_MS:30000}
       outbox:
         poll-delay-ms: ${HMDP_SECKILL_ORDER_OUTBOX_POLL_DELAY_MS:100}
         batch-size: ${HMDP_SECKILL_ORDER_OUTBOX_BATCH_SIZE:100}
