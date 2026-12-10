@@ -109,6 +109,28 @@ seckill_accept_replica_unconfirmed_total 1369
 - 再用运维令牌调用对账接口返回 `COMPLETED`，Redis 库存 0、购买集合 50，与 MySQL 一致。
 - 鉴权：错误令牌返回 403（F9 修复后），未登录返回 401，未配置令牌返回 404。
 
+## 测试计划逐项追溯
+
+下表把 spec“测试计划与验收标准”中的每个用例对应到具体证据。测试结果来自提交 `9193287` 上的最终全量运行：254 个测试，0 失败、0 错误、0 跳过。这之后只改过文档。
+
+| 用例 | 阶段 | 证据 | 结果 |
+| --- | --- | --- | --- |
+| 批内一条冲突 | 1 | `SeckillOrderKafkaIsolationIntegrationTest.oneConflictingRecordGoesToDltAloneWhileTheRestPersist` | 通过 |
+| 数据库短暂中断 | 1 | `…IsolationIntegrationTest.transientFailureRetriesInPlaceWithoutManualReview`；演练 1/1b/1c/1d | 通过 |
+| 毒消息 | 1 | `…IsolationIntegrationTest.poisonMessageGoesToDltByteForByteAndPartitionKeepsFlowing`；现场注入 | 通过 |
+| 去掉类型头 | 1 | `…IsolationIntegrationTest.messageWithoutTypeHeaderIsConsumed` | 通过 |
+| DLT 处理失败 | 1 | `…IsolationIntegrationTest.failingDeadLetterIsRetriedInPlaceAndNeverRepublished`；`SeckillDeadLetterRetrying` 现场触发 | 通过 |
+| 分区与死锁 | 3 | 排空压测：3 实例 12 分区 1220 TPS，无死锁，库存与订单一致（`load-tests/jmeter/results/stage3-scalability.md`） | 通过（≥ 基线 2 倍） |
+| 积压时的重投控制 | 3 | `SeckillOrderOutboxResendIntegrationTest.defersSentWhileLagIsHighThenResendsWithoutDuplicateOrders`；演练 5 | 通过 |
+| 主节点故障 | 4 | 演练 2（第二次） | 通过 |
+| 无副本拒写 | 4 | 演练 3 | 通过 |
+| Cluster 兼容 | 4 | `SeckillLuaClusterCompatibilityTest.scriptsDoNotConstructSeckillKeys`、`autoIssueKeysShareVoucherHashtagAndFollowScriptOrder` | 通过 |
+| key 迁移 | 4 | `SeckillRedisKeyMigrationIntegrationTest.forwardIsReentrantAndReverseRestoresEverything`；`SeckillRedisKeyMigrationRunnerTest`（4 个）；dev Redis 已实际迁移 | 通过 |
+| 自动发券一致性 | 4 | `SeckillAcceptanceScriptsIntegrationTest.manualAndAutomaticCreateSameAcceptanceKeys`；`SeckillLuaClusterCompatibilityTest.autoIssueKeysShareVoucherHashtagAndFollowScriptOrder` | 通过 |
+| 新券可见性 | 2 | `SeckillOrderHandoffRelayVisibilityIntegrationTest.seesVoucherAddedAfterInitialRegistryRefreshWithinOneSecond` | 通过 |
+| 并发对账 | 5 | `SeckillOrderReconciliationIntegrationTest.concurrentConsumerProducesConsistentRebuild`；演练 5 中接口返回 `COMPLETED`，结果一致 | 通过 |
+| 审计隔离 | 5 | `SeckillInventoryAuditServiceTest.deferralsAreIsolatedLoggedAndReset`；演练 5 中 `SeckillAuditDeferred` 触发 | 通过 |
+
 ## 告警验证
 
 | 告警 | 现场触发 | 规则单元测试 | 触发方式 |
