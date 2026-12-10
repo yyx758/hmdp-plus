@@ -33,7 +33,7 @@
 
 观察：
 
-- `pause` 冻结了 MySQL 进程，但 TCP 连接仍然保持，所以 JDBC 调用挂起而不是失败，不会走重试路径。因此 spec 要求同时执行 `pause` 和 `stop` 两种变体。连接没有设置 socket 超时，挂起时长可能不受控，留作后续观察项。
+- `pause` 冻结了 MySQL 进程，但 TCP 连接仍然保持，所以 JDBC 调用挂起而不是失败，不会走重试路径。因此 spec 要求同时执行 `pause` 和 `stop` 两种变体。连接没有设置 socket 超时，挂起时长可能不受控，经决定保持现状，不配置 socket 超时（见 spec“已定决策”）。
 - 1c 中压测脚本的进度轮询本身也连 MySQL，故障期间退出了。应用侧排空不受影响，结果在恢复后直接查库确认。
 - 90 s 中断期间，`increase(seckill_consumer_retries_total[5m])` 峰值为 44.5，未超过 `SeckillConsumerRetrying` 的阈值 50，告警未触发。退避上限下，单实例约需 2 分钟以上的中断才会越过阈值。
 - 1d（券 9200000004，N=80000，`stop` 180 s，22:10:54–22:13:57）：80000 COMPLETED；订单 80000；库存 0；重试 85 次；`SeckillConsumerRetrying{exception="CannotCreateTransactionException"}` 触发。阈值保持不变：短于约 2 分钟的中断能自愈，不需要人工介入。
