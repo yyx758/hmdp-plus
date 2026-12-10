@@ -1,34 +1,20 @@
--- 1.参数列表
--- 1.1.优惠券id
 local voucherId = ARGV[1]
--- 1.2.用户id
 local userId = ARGV[2]
--- 1.3.订单id
 local orderId = ARGV[3]
--- 1.4.当前时间戳
-local currentTime = tonumber(ARGV[4])
--- 1.5.前置资格令牌
-local accessToken = ARGV[5]
--- 1.6.是否启用资格令牌
-local accessTokenEnabled = ARGV[6] == '1'
+local accessToken = ARGV[4]
+local accessTokenEnabled = ARGV[5] == '1'
+local time = redis.call('TIME')
+local currentTime = tonumber(time[1]) * 1000 + math.floor(tonumber(time[2]) / 1000)
+local stockKey = KEYS[1]
+local orderKey = KEYS[2]
+local metaKey = KEYS[3]
+local accessTokenKey = KEYS[4]
+local handoffKey = KEYS[5]
+local recoveryKey = KEYS[6]
+local acceptedKey = KEYS[7]
+local acceptedUserKey = KEYS[8]
+local acceptedAuditKey = KEYS[9]
 
--- 2.数据key
--- 2.1.库存key
-local stockKey = 'seckill:stock:' .. voucherId
--- 2.2.订单key
-local orderKey = 'seckill:order:' .. voucherId
--- 2.3.秒杀券活动信息key
-local metaKey = 'seckill:meta:' .. voucherId
--- 2.4.资格令牌key
-local accessTokenKey = 'seckill:access:token:{' .. voucherId .. '}:' .. userId
--- 2.5.Redis到MySQL Outbox的临时交接队列
-local handoffKey = 'seckill:order:handoff:{' .. voucherId .. '}'
-local recoveryKey = 'seckill:recovery:' .. voucherId
-local acceptedKey = 'seckill:order:accepted'
-local acceptedUserKey = 'seckill:order:accepted:user:' .. voucherId
-local acceptedAuditKey = 'seckill:order:accepted:audit'
-
--- 恢复过程中不接受新预扣，避免数据库快照与新请求交叉。
 if(redis.call('exists', recoveryKey) == 1) then
     return 8
 end
@@ -87,7 +73,7 @@ redis.call('sadd', orderKey, userId)
 local handoffMember = orderId .. '|' .. userId .. '|0'
 redis.call('zadd', handoffKey, currentTime, handoffMember)
 -- 保留受理凭证至终态和保留期结束，供故障时查询及逐单恢复。
-redis.call('hset', acceptedKey, orderId, userId .. '|' .. voucherId .. '|' .. currentTime .. '|PROCESSING')
+redis.call('hset', acceptedKey, orderId, userId .. '|' .. voucherId .. '|' .. currentTime .. '|PROCESSING|0')
 redis.call('hset', acceptedUserKey, userId, orderId)
 redis.call('zadd', acceptedAuditKey, currentTime + 60000, orderId)
 return 0

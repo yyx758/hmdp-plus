@@ -20,7 +20,7 @@ class SeckillOrderHandoffServiceTest {
         StringRedisTemplate redisTemplate = Mockito.mock(StringRedisTemplate.class);
         SeckillOrderHandoffService service = new SeckillOrderHandoffService(redisTemplate);
 
-        assertEquals("seckill:order:handoff:{2}", service.buildKey(2L));
+        assertEquals("seckill:{2}:handoff", service.buildKey(2L));
         assertEquals("1001|7|1", service.buildMember(1001L, 7L, true));
 
         SeckillOrderOutboxEvent event = service.parse(2L, "1001|7|1");
@@ -49,7 +49,7 @@ class SeckillOrderHandoffServiceTest {
 
         service.remove(SeckillOrderOutboxEvent.pending(1001L, 2L, 7L, false));
 
-        Mockito.verify(zSetOperations).remove("seckill:order:handoff:{2}", "1001|7|0");
+        Mockito.verify(zSetOperations).remove("seckill:{2}:handoff", "1001|7|0");
     }
 
     @Test
@@ -61,10 +61,10 @@ class SeckillOrderHandoffServiceTest {
         SeckillOrderHandoffService service = new SeckillOrderHandoffService(redisTemplate);
         LinkedHashSet<String> members = new LinkedHashSet<>(
                 Arrays.asList("1001|7|0", "1002|8|0"));
-        Mockito.when(zSetOperations.range("seckill:order:handoff:{2}", 0, 99))
+        Mockito.when(zSetOperations.range("seckill:{2}:handoff", 0, 99))
                 .thenReturn(members);
         Mockito.when(zSetOperations.remove(
-                "seckill:order:handoff:{2}", "1001|7|0", "1002|8|0"))
+                "seckill:{2}:handoff", "1001|7|0", "1002|8|0"))
                 .thenReturn(2L);
 
         assertEquals(members, service.findFirst(2L, 100));
@@ -90,7 +90,7 @@ class SeckillOrderHandoffServiceTest {
         Mockito.verify(redisTemplate).execute(
                 Mockito.<RedisScript<Long>>any(),
                 Mockito.eq(Arrays.asList(
-                        "seckill:order:handoff:{2}", "seckill:order:accepted")),
+                        "seckill:{2}:handoff", "seckill:{2}:accepted")),
                 Mockito.eq("1001|7|0"), Mockito.eq("1001"),
                 Mockito.eq("1002|8|0"), Mockito.eq("1002"));
     }

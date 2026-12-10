@@ -1,5 +1,6 @@
 package com.hmdp.service.impl;
 
+import com.hmdp.utils.SeckillKeys;
 import com.baomidou.mybatisplus.extension.service.impl.ServiceImpl;
 import com.hmdp.dto.Result;
 import com.hmdp.metrics.SeckillMetrics;
@@ -38,12 +39,7 @@ import org.springframework.util.StreamUtils;
 import jakarta.annotation.Resource;
 import java.io.IOException;
 import java.nio.charset.StandardCharsets;
-import java.time.LocalDateTime;
 import java.util.Arrays;
-import java.util.Collections;
-
-import static com.hmdp.utils.RedisConstants.SECKILL_ORDER_ACCEPTED_KEY;
-import static com.hmdp.utils.RedisConstants.SECKILL_ORDER_ACCEPTED_USER_KEY;
 
 @Slf4j
 @Service
@@ -93,18 +89,9 @@ public class VoucherOrderServiceImpl
             seckillMetrics.record(SeckillMetrics.NOT_FOUND);
             return Result.fail("秒杀活动配置不存在");
         }
-        LocalDateTime now = LocalDateTime.now();
         if (voucher.getStatus() == null || voucher.getStatus() != 1) {
             seckillMetrics.record(SeckillMetrics.UNAVAILABLE);
             return Result.fail("秒杀券已下架或不可用");
-        }
-        if (voucher.getBeginTime() == null || now.isBefore(voucher.getBeginTime())) {
-            seckillMetrics.record(SeckillMetrics.NOT_STARTED);
-            return Result.fail("秒杀尚未开始");
-        }
-        if (voucher.getEndTime() == null || now.isAfter(voucher.getEndTime())) {
-            seckillMetrics.record(SeckillMetrics.ENDED);
-            return Result.fail("秒杀已经结束");
         }
 
         Long userId = UserHolder.getUser().getId();
@@ -114,11 +101,14 @@ public class VoucherOrderServiceImpl
         try {
             code = stringRedisTemplate.execute(
                     SECKILL_SCRIPT,
-                    Collections.emptyList(),
+                    Arrays.asList(SeckillKeys.stock(voucherId), SeckillKeys.buyers(voucherId),
+                            SeckillKeys.meta(voucherId), SeckillKeys.access(voucherId, userId),
+                            SeckillKeys.handoff(voucherId), SeckillKeys.recovery(voucherId),
+                            SeckillKeys.accepted(voucherId), SeckillKeys.acceptedUser(voucherId),
+                            SeckillKeys.acceptedAudit(voucherId)),
                     voucherId.toString(),
                     userId.toString(),
                     String.valueOf(orderId),
-                    String.valueOf(System.currentTimeMillis()),
                     accessToken == null ? "" : accessToken,
                     tokenEnabled ? "1" : "0");
         } catch (RuntimeException e) {
@@ -127,6 +117,7 @@ public class VoucherOrderServiceImpl
             return Result.fail("抢购结果未确认，请按订单号查询或刷新页面",
                     new SeckillOrderStatusDTO()
                             .setOrderId(orderId)
+                            .setVoucherId(voucherId)
                             .setStatus(SeckillOrderStatus.UNKNOWN.name())
                             .setMessage("Redis执行结果未确认"));
         }
@@ -135,6 +126,7 @@ public class VoucherOrderServiceImpl
             return Result.fail("抢购结果未确认，请按订单号查询或刷新页面",
                     new SeckillOrderStatusDTO()
                             .setOrderId(orderId)
+                            .setVoucherId(voucherId)
                             .setStatus(SeckillOrderStatus.UNKNOWN.name())
                             .setMessage("Redis执行结果未确认"));
         }
@@ -153,12 +145,14 @@ public class VoucherOrderServiceImpl
                 return Result.ok(
                         new SeckillOrderStatusDTO()
                                 .setOrderId(orderId)
+                            .setVoucherId(voucherId)
                                 .setStatus(SeckillOrderStatus.PROCESSING.name())
                                 .setMessage("资格已锁定，订单处理中"));
             }
         }
         return Result.ok(new SeckillOrderStatusDTO()
                 .setOrderId(orderId)
+                            .setVoucherId(voucherId)
                 .setStatus(SeckillOrderStatus.PROCESSING.name())
                 .setMessage("资格已锁定，订单处理中"));
     }
@@ -169,91 +163,82 @@ public class VoucherOrderServiceImpl
     }
 
     @Override
-    public Result querySeckillOrderStatus(Long orderId) {
+    public Result querySeckillOrderStatus(Long orderId, Long voucherId) {
         if (orderId == null) {
             return Result.fail("订单ID不能为空");
         }
         Long userId = UserHolder.getUser().getId();
-        VoucherOrder order;
-        SeckillOrderOutboxEvent outbox;
         boolean mysqlUnavailable = false;
         try {
-            order = getById(orderId);
-            outbox = order == null ? outboxMapper.findByOrderId(orderId) : null;
+            VoucherOrder order = getById(orderId);
+            if (order != null) {
+                if (!userId.equals(order.getUserId()) || (voucherId != null && !voucherId.equals(order.getVoucherId())))
+                    return Result.fail("订单处理结果不存在");
+                boolean cancelled = Integer.valueOf(4).equals(order.getStatus());
+                return Result.ok(status(orderId, order.getVoucherId(), cancelled ? SeckillOrderStatus.CANCELLED : SeckillOrderStatus.SUCCESS,
+                        cancelled ? "订单已取消" : "订单创建成功"));
+            }
+            SeckillOrderOutboxEvent outbox = outboxMapper.findByOrderId(orderId);
+            if (outbox != null) {
+                if (!userId.equals(outbox.getUserId()) || (voucherId != null && !voucherId.equals(outbox.getVoucherId())))
+                    return Result.fail("订单处理结果不存在");
+                SeckillOrderStatus state = SeckillOrderOutboxEvent.STATUS_MANUAL_REVIEW.equals(outbox.getStatus())
+                        ? SeckillOrderStatus.MANUAL_REVIEW : SeckillOrderStatus.PROCESSING;
+                return Result.ok(status(orderId, outbox.getVoucherId(), state,
+                        state == SeckillOrderStatus.PROCESSING ? "订单正在排队处理中" : statusMessage(state)));
+            }
         } catch (DataAccessException e) {
-            log.warn("查询秒杀订单时MySQL暂不可用，尝试Redis受理凭证，orderId={}", orderId, e);
-            order = null;
-            outbox = null;
+            log.warn("Cannot query order status, orderId={}", orderId, e);
             mysqlUnavailable = true;
         }
-        if (order != null) {
-            if (!userId.equals(order.getUserId())) {
-                return Result.fail("订单处理结果不存在");
-            }
-            boolean cancelled = Integer.valueOf(4).equals(order.getStatus());
-            return Result.ok(status(orderId,
-                    cancelled ? SeckillOrderStatus.CANCELLED : SeckillOrderStatus.SUCCESS,
-                    cancelled ? "订单已取消" : "订单创建成功"));
-        }
-
-        if (outbox != null) {
-            if (!userId.equals(outbox.getUserId())) {
-                return Result.fail("订单处理结果不存在");
-            }
-            if (SeckillOrderOutboxEvent.STATUS_MANUAL_REVIEW.equals(outbox.getStatus())) {
-                return Result.ok(status(orderId, SeckillOrderStatus.MANUAL_REVIEW,
-                        "订单处理异常，已进入人工核对"));
-            }
-            return Result.ok(status(orderId, SeckillOrderStatus.PROCESSING,
-                    "订单正在排队处理中"));
-        }
-
-        Object acceptedValue;
-        try {
-            acceptedValue = stringRedisTemplate.opsForHash().get(
-                    SECKILL_ORDER_ACCEPTED_KEY, orderId.toString());
-        } catch (RuntimeException e) {
-            if (mysqlUnavailable) {
-                log.warn("MySQL与Redis均无法确认秒杀状态，orderId={}", orderId, e);
-                return Result.ok(status(orderId, SeckillOrderStatus.UNKNOWN,
-                        "结果暂未确认，请稍后查询"));
-            }
-            throw e;
-        }
-        String accepted = acceptedValue == null ? null : acceptedValue.toString();
-        if (accepted != null) {
-            String[] parts = accepted.split("\\|", -1);
-            if ((parts.length != 2 && parts.length != 4)
-                    || !userId.toString().equals(parts[0])) {
-                return Result.fail("订单处理结果不存在");
-            }
-            if (parts.length == 4) {
-                if (SeckillOrderStatus.SUCCESS.name().equals(parts[3])) {
-                    return Result.ok(status(orderId, SeckillOrderStatus.SUCCESS,
-                            "订单创建成功"));
+        if (voucherId != null) {
+            try {
+                Object raw = stringRedisTemplate.opsForHash().get(
+                        SeckillKeys.accepted(voucherId), orderId.toString());
+                if (raw == null) {
+                    raw = stringRedisTemplate.opsForHash().get(
+                            com.hmdp.utils.RedisConstants.LEGACY_SECKILL_ORDER_ACCEPTED_KEY, orderId.toString());
                 }
-                if (SeckillOrderStatus.CANCELLED.name().equals(parts[3])) {
-                    return Result.ok(status(orderId, SeckillOrderStatus.CANCELLED,
-                            "订单已取消"));
+                if (raw != null) {
+                    String[] parts = raw.toString().split("\\|", -1);
+                    if ((parts.length != 2 && parts.length != 4 && parts.length != 5)
+                            || !userId.toString().equals(parts[0]) || !voucherId.toString().equals(parts[1])) {
+                        return Result.fail("订单处理结果不存在");
+                    }
+                    SeckillOrderStatus state = SeckillOrderStatus.PROCESSING;
+                    if (parts.length >= 4 && "SUCCESS".equals(parts[3])) {
+                        state = SeckillOrderStatus.SUCCESS;
+                    }
+                    if (parts.length >= 4 && "CANCELLED".equals(parts[3])) {
+                        state = SeckillOrderStatus.CANCELLED;
+                    }
+                    return Result.ok(status(orderId, voucherId, state, statusMessage(state)));
                 }
+            } catch (RuntimeException e) {
+                if (!mysqlUnavailable) {
+                    throw e;
+                }
+                log.warn("MySQL and Redis cannot confirm seckill status, orderId={}", orderId, e);
             }
-            return Result.ok(status(orderId, SeckillOrderStatus.PROCESSING,
-                    "资格已锁定，订单处理中"));
         }
-
         if (mysqlUnavailable) {
-            return Result.ok(status(orderId, SeckillOrderStatus.UNKNOWN,
-                    "结果暂未确认，请稍后查询"));
+            return Result.ok(status(orderId, voucherId, SeckillOrderStatus.UNKNOWN, "结果暂未确认，请稍后查询"));
         }
         return Result.fail("订单处理结果不存在或尚未完成可靠受理");
     }
 
-    private SeckillOrderStatusDTO status(
-            Long orderId, SeckillOrderStatus status, String message) {
-        return new SeckillOrderStatusDTO()
-                .setOrderId(orderId)
-                .setStatus(status.name())
-                .setMessage(message);
+    private String statusMessage(SeckillOrderStatus status) {
+        switch (status) {
+            case SUCCESS: return "订单创建成功";
+            case CANCELLED: return "订单已取消";
+            case MANUAL_REVIEW: return "订单处理异常，已进入人工核对";
+            default: return "资格已锁定，订单处理中";
+        }
+    }
+
+    private SeckillOrderStatusDTO status(Long orderId, Long voucherId, SeckillOrderStatus status, String message) {
+        return new SeckillOrderStatusDTO().setOrderId(orderId).setVoucherId(voucherId)
+                .setStatus(status.name()).setMessage(message);
     }
 
     @Override
@@ -271,7 +256,7 @@ public class VoucherOrderServiceImpl
                     voucherId, e);
         }
         Object orderId = stringRedisTemplate.opsForHash().get(
-                SECKILL_ORDER_ACCEPTED_USER_KEY + voucherId, userId.toString());
+                SeckillKeys.acceptedUser(voucherId), userId.toString());
         if (orderId == null) {
             return Result.ok(null);
         }
@@ -306,7 +291,7 @@ public class VoucherOrderServiceImpl
         }
         Long redisResult = stringRedisTemplate.execute(
                 CANCEL_SCRIPT,
-                Arrays.asList("seckill:stock:" + voucherId, "seckill:order:" + voucherId),
+                Arrays.asList(SeckillKeys.stock(voucherId), SeckillKeys.buyers(voucherId)),
                 userId.toString());
         if (redisResult == null || redisResult < 0) {
             throw new BusinessException("Redis库存回流失败，请稍后重试");
@@ -326,8 +311,8 @@ public class VoucherOrderServiceImpl
                 }
                 Long compensated = stringRedisTemplate.execute(
                         CANCEL_ROLLBACK_SCRIPT,
-                        Arrays.asList("seckill:stock:" + order.getVoucherId(),
-                                "seckill:order:" + order.getVoucherId()),
+                        Arrays.asList(SeckillKeys.stock(order.getVoucherId()),
+                                SeckillKeys.buyers(order.getVoucherId())),
                         order.getUserId().toString());
                 if (!Long.valueOf(1L).equals(compensated)) {
                     log.error("取消订单事务回滚后恢复Redis库存失败，orderId={}", order.getId());

@@ -53,7 +53,7 @@ class SeckillVoucherRedisSynchronizerTest {
 
         synchronizer.synchronizeNewVoucher(voucher, voucherInfo);
 
-        Mockito.verify(valueOperations).set("seckill:stock:2", "100");
+        Mockito.verify(valueOperations).set("seckill:{2}:stock", "100");
         verifyMetadata(1, before);
         Mockito.verify(redisTemplate).delete("seckill:meta:null:2");
         Mockito.verify(localCache).put(Mockito.argThat(value ->
@@ -76,13 +76,13 @@ class SeckillVoucherRedisSynchronizerTest {
     void startupOnlyCreatesMissingStockKey() {
         SeckillVoucher voucher = voucher();
         Voucher voucherInfo = voucherInfo(1);
-        Mockito.when(valueOperations.setIfAbsent("seckill:stock:2", "100")).thenReturn(true);
+        Mockito.when(valueOperations.setIfAbsent("seckill:{2}:stock", "100")).thenReturn(true);
 
         long before = System.currentTimeMillis();
         boolean created = synchronizer.initializeVoucher(voucher, voucherInfo);
 
         assertTrue(created);
-        Mockito.verify(valueOperations).setIfAbsent("seckill:stock:2", "100");
+        Mockito.verify(valueOperations).setIfAbsent("seckill:{2}:stock", "100");
         verifyMetadata(1, before);
     }
 
@@ -91,8 +91,8 @@ class SeckillVoucherRedisSynchronizerTest {
         synchronizer.deleteVoucher(2L);
 
         // 两次单 key 删除可用于 Redis Cluster，不依赖两个 key 落在同一 slot。
-        Mockito.verify(redisTemplate).delete("seckill:stock:2");
-        Mockito.verify(redisTemplate).delete("seckill:meta:2");
+        Mockito.verify(redisTemplate).delete("seckill:{2}:stock");
+        Mockito.verify(redisTemplate).delete("seckill:{2}:meta");
         Mockito.verify(redisTemplate).delete("seckill:meta:null:2");
         Mockito.verify(zSetOperations).remove("seckill:active-vouchers", "2");
         Mockito.verify(localCache).invalidate(2L);
@@ -118,7 +118,7 @@ class SeckillVoucherRedisSynchronizerTest {
         LocalDateTime beginTime = LocalDateTime.of(2026, 8, 4, 10, 0);
         LocalDateTime endTime = LocalDateTime.of(2026, 8, 4, 12, 0);
         ArgumentCaptor<Map<Object, Object>> captor = ArgumentCaptor.forClass(Map.class);
-        Mockito.verify(hashOperations).putAll(Mockito.eq("seckill:meta:2"), captor.capture());
+        Mockito.verify(hashOperations).putAll(Mockito.eq("seckill:{2}:meta"), captor.capture());
         Map<Object, Object> metadata = captor.getValue();
         assertEquals("2", metadata.get("voucherId"));
         assertEquals("10", metadata.get("shopId"));
@@ -133,7 +133,7 @@ class SeckillVoucherRedisSynchronizerTest {
         Mockito.verify(zSetOperations).add("seckill:active-vouchers", "2",
                 toEpochMilli(endTime.plusMinutes(10)));
         Mockito.verify(redisTemplate).expire(
-                Mockito.eq("seckill:meta:2"), Mockito.anyLong(), Mockito.eq(TimeUnit.SECONDS));
+                Mockito.eq("seckill:{2}:meta"), Mockito.anyLong(), Mockito.eq(TimeUnit.SECONDS));
     }
 
     private long toEpochMilli(LocalDateTime time) {

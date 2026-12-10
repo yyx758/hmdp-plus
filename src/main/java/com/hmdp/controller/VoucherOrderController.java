@@ -77,8 +77,9 @@ public class VoucherOrderController {
     }
 
     @GetMapping("seckill/status/{orderId}")
-    public Result querySeckillOrderStatus(@PathVariable("orderId") Long orderId) {
-        return voucherOrderService.querySeckillOrderStatus(orderId);
+    public Result querySeckillOrderStatus(@PathVariable("orderId") Long orderId,
+            @RequestParam(value = "voucherId", required = false) Long voucherId) {
+        return voucherOrderService.querySeckillOrderStatus(orderId, voucherId);
     }
 
     @GetMapping("seckill/pressure")

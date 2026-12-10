@@ -13,8 +13,8 @@ import java.util.Collections;
 import java.util.LinkedHashSet;
 import java.util.concurrent.TimeUnit;
 
-import static com.hmdp.utils.RedisConstants.seckillHandoffLeaseKey;
-import static com.hmdp.utils.RedisConstants.seckillRelayPausedKey;
+import static com.hmdp.utils.SeckillKeys.handoffLease;
+import static com.hmdp.utils.SeckillKeys.relayPaused;
 
 class SeckillOrderHandoffRelayTest {
 
@@ -67,16 +67,16 @@ class SeckillOrderHandoffRelayTest {
                 Mockito.anyLong(), Mockito.eq(TimeUnit.MILLISECONDS))).thenReturn(false);
         relay.relayOneRound(Collections.singletonList(2L));
         Mockito.verify(handoffService, Mockito.never()).findFirst(Mockito.anyLong(), Mockito.anyInt());
-        Mockito.verify(values).setIfAbsent(Mockito.eq(seckillHandoffLeaseKey(2L)),
+        Mockito.verify(values).setIfAbsent(Mockito.eq(handoffLease(2L)),
                 Mockito.anyString(), Mockito.anyLong(), Mockito.eq(TimeUnit.MILLISECONDS));
     }
 
     @Test
     void recoveryGatePausesVoucher() {
-        Mockito.when(redis.hasKey("seckill:recovery:2")).thenReturn(true);
+        Mockito.when(redis.hasKey("seckill:{2}:recovery")).thenReturn(true);
         relay.relayOneRound(Collections.singletonList(2L));
         Mockito.verify(handoffService, Mockito.never()).findFirst(Mockito.anyLong(), Mockito.anyInt());
-        Mockito.verify(values).set(seckillRelayPausedKey(2L), "1", 30, TimeUnit.SECONDS);
+        Mockito.verify(values).set(relayPaused(2L), "1", 30, TimeUnit.SECONDS);
     }
 
     @Test
@@ -142,5 +142,15 @@ class SeckillOrderHandoffRelayTest {
                 () -> relay.relayOneRound(Collections.singletonList(2L)));
         Mockito.verify(handoffService, Mockito.never())
                 .completeBatch(Mockito.anyLong(), Mockito.anyList(), Mockito.anySet());
+    }
+    @Test
+    void malformedHandoffIsQuarantinedInVoucherSlot() {
+        Mockito.when(handoffService.buildKey(2L)).thenReturn("seckill:{2}:handoff");
+        Mockito.when(handoffService.findFirst(2L, 100)).thenReturn(
+                new LinkedHashSet<>(Collections.singletonList("bad-member")));
+        relay.relayOneRound(Collections.singletonList(2L));
+        Mockito.verify(redis).execute(Mockito.any(org.springframework.data.redis.core.script.RedisScript.class),
+                Mockito.eq(Arrays.asList("seckill:{2}:handoff", "seckill:{2}:handoff:quarantine")),
+                Mockito.eq("bad-member"), Mockito.anyString(), Mockito.anyString());
     }
 }

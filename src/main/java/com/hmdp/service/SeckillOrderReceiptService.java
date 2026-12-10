@@ -1,5 +1,6 @@
 package com.hmdp.service;
 
+import com.hmdp.utils.SeckillKeys;
 import com.hmdp.entity.VoucherOrder;
 import lombok.extern.slf4j.Slf4j;
 import org.springframework.beans.factory.annotation.Value;
@@ -16,11 +17,6 @@ import java.util.List;
 import java.util.Set;
 import java.util.concurrent.TimeUnit;
 
-import static com.hmdp.utils.RedisConstants.SECKILL_ORDER_ACCEPTED_EXPIRE_KEY;
-import static com.hmdp.utils.RedisConstants.SECKILL_ORDER_ACCEPTED_AUDIT_KEY;
-import static com.hmdp.utils.RedisConstants.SECKILL_ORDER_ACCEPTED_KEY;
-import static com.hmdp.utils.RedisConstants.SECKILL_ORDER_ACCEPTED_USER_KEY;
-
 /** Retains accepted-order receipts through the final state for MySQL outage queries. */
 @Slf4j
 @Service
@@ -31,11 +27,14 @@ public class SeckillOrderReceiptService {
             "lua/seckill_receipt_cleanup.lua");
     private final StringRedisTemplate redisTemplate;
     private final long retentionMillis;
+    private final SeckillReceiptVoucherRegistry voucherRegistry;
 
     public SeckillOrderReceiptService(
             StringRedisTemplate redisTemplate,
+            SeckillReceiptVoucherRegistry voucherRegistry,
             @Value("${hmdp.seckill.receipt.retention-seconds:604800}") long retentionSeconds) {
         this.redisTemplate = redisTemplate;
+        this.voucherRegistry = voucherRegistry;
         this.retentionMillis = TimeUnit.SECONDS.toMillis(Math.max(1L, retentionSeconds));
     }
 
@@ -53,10 +52,10 @@ public class SeckillOrderReceiptService {
             throw new IllegalArgumentException("订单受理凭证字段不完整");
         }
         Long result = redisTemplate.execute(TERMINAL_SCRIPT,
-                Arrays.asList(SECKILL_ORDER_ACCEPTED_KEY,
-                        SECKILL_ORDER_ACCEPTED_EXPIRE_KEY,
-                        SECKILL_ORDER_ACCEPTED_USER_KEY + order.getVoucherId(),
-                        SECKILL_ORDER_ACCEPTED_AUDIT_KEY),
+                Arrays.asList(SeckillKeys.accepted(order.getVoucherId()),
+                        SeckillKeys.acceptedExpire(order.getVoucherId()),
+                        SeckillKeys.acceptedUser(order.getVoucherId()),
+                        SeckillKeys.acceptedAudit(order.getVoucherId())),
                 order.getId().toString(), order.getUserId().toString(),
                 order.getVoucherId().toString(), status,
                 String.valueOf(System.currentTimeMillis() + retentionMillis));
@@ -70,9 +69,15 @@ public class SeckillOrderReceiptService {
 
     @Scheduled(fixedDelayString = "${hmdp.seckill.receipt.cleanup-delay-ms:60000}")
     public void cleanupExpired() {
+        for (Long voucherId : voucherRegistry.voucherIds()) {
+            cleanupVoucher(voucherId);
+        }
+    }
+
+    private void cleanupVoucher(Long voucherId) {
         long now = System.currentTimeMillis();
         Set<String> expired = redisTemplate.opsForZSet().rangeByScore(
-                SECKILL_ORDER_ACCEPTED_EXPIRE_KEY, 0, now, 0, 500);
+                SeckillKeys.acceptedExpire(voucherId), 0, now, 0, 500);
         if (expired == null || expired.isEmpty()) {
             return;
         }
@@ -80,8 +85,8 @@ public class SeckillOrderReceiptService {
         arguments.add(String.valueOf(now));
         arguments.addAll(expired);
         Long removed = redisTemplate.execute(CLEANUP_SCRIPT,
-                Arrays.asList(SECKILL_ORDER_ACCEPTED_KEY,
-                        SECKILL_ORDER_ACCEPTED_EXPIRE_KEY),
+                Arrays.asList(SeckillKeys.accepted(voucherId),
+                        SeckillKeys.acceptedExpire(voucherId)),
                 arguments.toArray(new String[0]));
         log.debug("Cleaned {} expired seckill acceptance receipts", removed);
     }

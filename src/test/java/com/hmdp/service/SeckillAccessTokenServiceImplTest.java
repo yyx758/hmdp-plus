@@ -40,7 +40,7 @@ class SeckillAccessTokenServiceImplTest {
     void issueUsesAtomicRedisScriptAndReturnsStoredToken() {
         Mockito.when(redisTemplate.execute(
                 any(RedisScript.class),
-                eq(Collections.singletonList("seckill:access:token:{2}:7")),
+                eq(Collections.singletonList("seckill:{2}:access:7")),
                 anyString(),
                 eq("30000")))
                 .thenReturn("existing-or-new-token");
@@ -53,7 +53,7 @@ class SeckillAccessTokenServiceImplTest {
     void validateAndConsumeSucceedsOnlyWhenLuaDeletesToken() {
         Mockito.when(redisTemplate.execute(
                 any(RedisScript.class),
-                eq(Collections.singletonList("seckill:access:token:{2}:7")),
+                eq(Collections.singletonList("seckill:{2}:access:7")),
                 eq("valid-token")))
                 .thenReturn(1L);
 

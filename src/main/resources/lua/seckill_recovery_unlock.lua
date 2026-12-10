@@ -1,5 +1,5 @@
-local recoveryKey = 'seckill:recovery:' .. ARGV[1]
-if redis.call('GET', recoveryKey) == ARGV[2] then
+local recoveryKey = KEYS[1]
+if redis.call('GET', recoveryKey) == ARGV[1] then
     return redis.call('DEL', recoveryKey)
 end
 return 0

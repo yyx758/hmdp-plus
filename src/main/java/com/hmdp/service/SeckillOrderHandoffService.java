@@ -1,5 +1,6 @@
 package com.hmdp.service;
 
+import com.hmdp.utils.SeckillKeys;
 import com.hmdp.kafka.outbox.SeckillOrderOutboxEvent;
 import org.springframework.data.redis.core.StringRedisTemplate;
 import org.springframework.stereotype.Component;
@@ -10,9 +11,6 @@ import org.springframework.scripting.support.ResourceScriptSource;
 import java.util.Set;
 import java.util.Collections;
 import java.util.List;
-
-import static com.hmdp.utils.RedisConstants.SECKILL_ORDER_HANDOFF_KEY;
-import static com.hmdp.utils.RedisConstants.SECKILL_ORDER_ACCEPTED_KEY;
 
 @Component
 public class SeckillOrderHandoffService {
@@ -27,7 +25,7 @@ public class SeckillOrderHandoffService {
     }
 
     public String buildKey(Long voucherId) {
-        return SECKILL_ORDER_HANDOFF_KEY + "{" + voucherId + "}";
+        return SeckillKeys.handoff(voucherId);
     }
 
     public String buildMember(Long orderId, Long userId, boolean autoIssued) {
@@ -74,7 +72,7 @@ public class SeckillOrderHandoffService {
         }
         Long removed = stringRedisTemplate.execute(
                 COMPLETE_SCRIPT,
-                java.util.Arrays.asList(buildKey(voucherId), SECKILL_ORDER_ACCEPTED_KEY),
+                java.util.Arrays.asList(buildKey(voucherId), SeckillKeys.accepted(voucherId)),
                 arguments.toArray(new String[0]));
         return removed == null ? 0L : removed;
     }

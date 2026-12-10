@@ -1,5 +1,6 @@
 package com.hmdp.service.impl;
 
+import com.hmdp.utils.SeckillKeys;
 import com.baomidou.mybatisplus.extension.service.impl.ServiceImpl;
 import com.hmdp.cache.SeckillVoucherBloomFilter;
 import com.hmdp.cache.SeckillVoucherLocalCacheInvalidationPublisher;
@@ -26,8 +27,6 @@ import org.springframework.transaction.support.TransactionSynchronizationManager
 import jakarta.annotation.Resource;
 import java.time.LocalDateTime;
 import java.util.List;
-
-import static com.hmdp.utils.RedisConstants.SECKILL_STOCK_KEY;
 
 /**
  * <p>
@@ -66,7 +65,7 @@ public class VoucherServiceImpl extends ServiceImpl<VoucherMapper, Voucher> impl
             for (Voucher voucher : vouchers) {
                 if (voucher != null && Integer.valueOf(1).equals(voucher.getType())) {
                     String stock = stringRedisTemplate.opsForValue()
-                            .get(SECKILL_STOCK_KEY + voucher.getId());
+                            .get(SeckillKeys.stock(voucher.getId()));
                     if (stock != null) {
                         try {
                             voucher.setStock(Integer.valueOf(stock));
@@ -194,16 +193,16 @@ public class VoucherServiceImpl extends ServiceImpl<VoucherMapper, Voucher> impl
             return Result.fail("库存调整失败，调整后库存不能小于0");
         }
         Long redisStock = stringRedisTemplate.opsForValue()
-                .increment(SECKILL_STOCK_KEY + voucherId, changeStock);
+                .increment(SeckillKeys.stock(voucherId), changeStock);
         if (redisStock == null || redisStock < 0) {
             if (redisStock != null) {
                 stringRedisTemplate.opsForValue()
-                        .increment(SECKILL_STOCK_KEY + voucherId, -changeStock);
+                        .increment(SeckillKeys.stock(voucherId), -changeStock);
             }
             throw new IllegalStateException("Redis库存调整失败");
         }
         registerRollbackCompensation(() -> stringRedisTemplate.opsForValue()
-                .increment(SECKILL_STOCK_KEY + voucherId, -changeStock));
+                .increment(SeckillKeys.stock(voucherId), -changeStock));
         return Result.ok(redisStock);
     }
 

@@ -72,6 +72,13 @@ class VoucherOrderCancellationTest {
             synchronization.afterCompletion(TransactionSynchronization.STATUS_COMMITTED);
         }
 
+        Mockito.verify(redisTemplate).execute(any(RedisScript.class),
+                eq(java.util.Arrays.asList("seckill:{2}:stock", "seckill:{2}:buyers")), eq("7"));
+        for (TransactionSynchronization synchronization : TransactionSynchronizationManager.getSynchronizations()) {
+            synchronization.afterCompletion(TransactionSynchronization.STATUS_ROLLED_BACK);
+        }
+        Mockito.verify(redisTemplate, Mockito.times(2)).execute(any(RedisScript.class),
+                eq(java.util.Arrays.asList("seckill:{2}:stock", "seckill:{2}:buyers")), eq("7"));
         assertTrue(result.getSuccess());
         Mockito.verify(topBuyerService).rollbackCancelledOrder(order);
         Mockito.verify(subscriptionService).clearPurchased(order);

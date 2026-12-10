@@ -1,5 +1,6 @@
 package com.hmdp.kafka.outbox;
 
+import com.hmdp.utils.SeckillKeys;
 import com.hmdp.entity.SeckillVoucher;
 import com.hmdp.service.ISeckillVoucherService;
 import com.hmdp.service.SeckillOrderHandoffService;
@@ -26,12 +27,7 @@ import java.util.Set;
 import java.util.UUID;
 import java.util.concurrent.TimeUnit;
 
-import static com.hmdp.utils.RedisConstants.SECKILL_ORDER_HANDOFF_QUARANTINE_KEY;
 import static com.hmdp.utils.RedisConstants.SECKILL_ACTIVE_VOUCHERS_KEY;
-import static com.hmdp.utils.RedisConstants.SECKILL_RECOVERY_KEY;
-import static com.hmdp.utils.RedisConstants.seckillHandoffLeaseKey;
-import static com.hmdp.utils.RedisConstants.seckillRelayPausedKey;
-
 /** Continuously transfers Redis-accepted orders into the durable MySQL outbox. */
 @Slf4j
 @Component
@@ -152,8 +148,8 @@ public class SeckillOrderHandoffRelay implements SmartLifecycle {
             if (!acquireOrRenewLease(voucherId)) {
                 continue;
             }
-            if (Boolean.TRUE.equals(redisTemplate.hasKey(SECKILL_RECOVERY_KEY + voucherId))) {
-                redisTemplate.opsForValue().set(seckillRelayPausedKey(voucherId),
+            if (Boolean.TRUE.equals(redisTemplate.hasKey(SeckillKeys.recovery(voucherId)))) {
+                redisTemplate.opsForValue().set(SeckillKeys.relayPaused(voucherId),
                         "1", 30, TimeUnit.SECONDS);
                 continue;
             }
@@ -207,12 +203,12 @@ public class SeckillOrderHandoffRelay implements SmartLifecycle {
     private void quarantine(Long voucherId, String member, String reason) {
         redisTemplate.execute(QUARANTINE_SCRIPT,
                 Arrays.asList(handoffService.buildKey(voucherId),
-                        SECKILL_ORDER_HANDOFF_QUARANTINE_KEY),
+                        SeckillKeys.handoffQuarantine(voucherId)),
                 member, String.valueOf(System.currentTimeMillis()), reason);
     }
 
     private boolean acquireOrRenewLease(Long voucherId) {
-        String key = seckillHandoffLeaseKey(voucherId);
+        String key = SeckillKeys.handoffLease(voucherId);
         Boolean acquired = redisTemplate.opsForValue().setIfAbsent(
                 key, owner, leaseMillis, TimeUnit.MILLISECONDS);
         if (!Boolean.TRUE.equals(acquired)) {

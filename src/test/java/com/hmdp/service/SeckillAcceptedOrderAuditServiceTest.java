@@ -17,6 +17,8 @@ import static org.junit.jupiter.api.Assertions.assertThrows;
 class SeckillAcceptedOrderAuditServiceTest {
 
     private HashOperations<String, Object, Object> hashes;
+    private StringRedisTemplate redis;
+    private SeckillReceiptVoucherRegistry registry;
     private VoucherOrderMapper orderMapper;
     private SeckillOrderOutboxMapper outboxMapper;
     private SeckillOrderOutboxBatchWriter batchWriter;
@@ -25,7 +27,8 @@ class SeckillAcceptedOrderAuditServiceTest {
 
     @BeforeEach
     void setUp() {
-        StringRedisTemplate redis = Mockito.mock(StringRedisTemplate.class);
+        redis = Mockito.mock(StringRedisTemplate.class);
+        registry = Mockito.mock(SeckillReceiptVoucherRegistry.class);
         hashes = Mockito.mock(HashOperations.class);
         Mockito.when(redis.opsForHash()).thenReturn(hashes);
         orderMapper = Mockito.mock(VoucherOrderMapper.class);
@@ -33,15 +36,15 @@ class SeckillAcceptedOrderAuditServiceTest {
         batchWriter = Mockito.mock(SeckillOrderOutboxBatchWriter.class);
         receiptService = Mockito.mock(SeckillOrderReceiptService.class);
         service = new SeckillAcceptedOrderAuditService(
-                redis, orderMapper, outboxMapper, batchWriter, receiptService, 10, 1000);
+                redis, orderMapper, outboxMapper, batchWriter, receiptService, registry, 10, 1000);
     }
 
     @Test
     void reconstructsMissingOutboxUsingOriginalOrderId() {
-        Mockito.when(hashes.get("seckill:order:accepted", "1001"))
+        Mockito.when(hashes.get("seckill:{2}:accepted", "1001"))
                 .thenReturn("7|2|123456789|PROCESSING");
 
-        service.auditOne(1001L);
+        service.auditOne(2L, 1001L);
 
         Mockito.verify(batchWriter).insertCommitted(Mockito.argThat(events ->
                 events.size() == 1 && events.get(0).getOrderId().equals(1001L)
@@ -53,13 +56,13 @@ class SeckillAcceptedOrderAuditServiceTest {
     void existingOrderCompletesOutboxAndTerminalReceipt() {
         VoucherOrder order = new VoucherOrder().setId(1001L)
                 .setUserId(7L).setVoucherId(2L).setStatus(1);
-        Mockito.when(hashes.get("seckill:order:accepted", "1001"))
+        Mockito.when(hashes.get("seckill:{2}:accepted", "1001"))
                 .thenReturn("7|2|123456789|PROCESSING");
         Mockito.when(orderMapper.selectById(1001L)).thenReturn(order);
         Mockito.when(outboxMapper.findByOrderId(1001L)).thenReturn(
                 SeckillOrderOutboxEvent.pending(1001L, 2L, 7L, false));
 
-        service.auditOne(1001L);
+        service.auditOne(2L, 1001L);
 
         Mockito.verify(outboxMapper).markCompleted(1001L);
         Mockito.verify(receiptService).markSuccess(order);
@@ -68,13 +71,13 @@ class SeckillAcceptedOrderAuditServiceTest {
 
     @Test
     void manualReviewIsNotAutomaticallyRequeued() {
-        Mockito.when(hashes.get("seckill:order:accepted", "1001"))
+        Mockito.when(hashes.get("seckill:{2}:accepted", "1001"))
                 .thenReturn("7|2|123456789|PROCESSING");
         Mockito.when(outboxMapper.findByOrderId(1001L)).thenReturn(
                 SeckillOrderOutboxEvent.pending(1001L, 2L, 7L, false)
                         .setStatus(SeckillOrderOutboxEvent.STATUS_MANUAL_REVIEW));
 
-        service.auditOne(1001L);
+        service.auditOne(2L, 1001L);
 
         Mockito.verify(outboxMapper, Mockito.never()).requeueAccepted(
                 Mockito.anyLong(), Mockito.any(), Mockito.anyString());
@@ -83,13 +86,30 @@ class SeckillAcceptedOrderAuditServiceTest {
 
     @Test
     void identityConflictStopsRecovery() {
-        Mockito.when(hashes.get("seckill:order:accepted", "1001"))
+        Mockito.when(hashes.get("seckill:{2}:accepted", "1001"))
                 .thenReturn("7|2|123456789|PROCESSING");
         Mockito.when(orderMapper.selectById(1001L)).thenReturn(
                 new VoucherOrder().setId(1001L).setUserId(8L).setVoucherId(2L));
 
-        assertThrows(IllegalStateException.class, () -> service.auditOne(1001L));
+        assertThrows(IllegalStateException.class, () -> service.auditOne(2L, 1001L));
 
         Mockito.verifyNoInteractions(batchWriter, receiptService);
+    }
+    @Test
+    void auditsEachVoucherAndPreservesAutoIssued() {
+        Mockito.when(registry.voucherIds()).thenReturn(new java.util.LinkedHashSet<>(java.util.Arrays.asList(2L, 3L)));
+        Mockito.when(redis.execute(Mockito.any(org.springframework.data.redis.core.script.RedisScript.class),
+                Mockito.eq(Collections.singletonList("seckill:{2}:accepted:audit")),
+                Mockito.anyString(), Mockito.anyString())).thenReturn("1001", (String) null);
+        Mockito.when(redis.execute(Mockito.any(org.springframework.data.redis.core.script.RedisScript.class),
+                Mockito.eq(Collections.singletonList("seckill:{3}:accepted:audit")),
+                Mockito.anyString(), Mockito.anyString())).thenReturn("1002", (String) null);
+        Mockito.when(hashes.get("seckill:{2}:accepted", "1001")).thenReturn("7|2|123|PROCESSING|0");
+        Mockito.when(hashes.get("seckill:{3}:accepted", "1002")).thenReturn("8|3|123|PROCESSING|1");
+        service.auditDueReceipts();
+        Mockito.verify(batchWriter).insertCommitted(Mockito.argThat(events -> events.size() == 1
+                && events.get(0).getOrderId().equals(1001L) && !events.get(0).getAutoIssued()));
+        Mockito.verify(batchWriter).insertCommitted(Mockito.argThat(events -> events.size() == 1
+                && events.get(0).getOrderId().equals(1002L) && events.get(0).getAutoIssued()));
     }
 }

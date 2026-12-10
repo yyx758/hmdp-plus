@@ -1,5 +1,6 @@
 package com.hmdp.service;
 
+import com.hmdp.utils.SeckillKeys;
 import com.hmdp.cache.SeckillVoucherLocalCache;
 import com.hmdp.dto.SeckillVoucherCacheDTO;
 import com.hmdp.entity.SeckillVoucher;
@@ -18,8 +19,6 @@ import java.util.Map;
 import java.util.concurrent.TimeUnit;
 
 import static com.hmdp.utils.RedisConstants.SECKILL_ACTIVE_VOUCHERS_KEY;
-import static com.hmdp.utils.RedisConstants.SECKILL_STOCK_KEY;
-import static com.hmdp.utils.RedisConstants.SECKILL_VOUCHER_META_KEY;
 import static com.hmdp.utils.RedisConstants.SECKILL_VOUCHER_NULL_KEY;
 
 /**
@@ -58,7 +57,7 @@ public class SeckillVoucherRedisSynchronizer {
     public void synchronizeNewVoucher(SeckillVoucher voucher, Voucher voucherInfo) {
         validate(voucher, voucherInfo, true);
         stringRedisTemplate.opsForValue().set(
-                SECKILL_STOCK_KEY + voucher.getVoucherId(),
+                SeckillKeys.stock(voucher.getVoucherId()),
                 voucher.getStock().toString());
         synchronizeMetadata(voucher, voucherInfo);
     }
@@ -71,7 +70,7 @@ public class SeckillVoucherRedisSynchronizer {
     public boolean initializeVoucher(SeckillVoucher voucher, Voucher voucherInfo) {
         validate(voucher, voucherInfo, true);
         Boolean created = stringRedisTemplate.opsForValue().setIfAbsent(
-                SECKILL_STOCK_KEY + voucher.getVoucherId(),
+                SeckillKeys.stock(voucher.getVoucherId()),
                 voucher.getStock().toString());
         synchronizeMetadata(voucher, voucherInfo);
         return Boolean.TRUE.equals(created);
@@ -83,7 +82,7 @@ public class SeckillVoucherRedisSynchronizer {
     public void synchronizeMetadata(SeckillVoucher voucher, Voucher voucherInfo) {
         validate(voucher, voucherInfo, false);
         long nowMillis = System.currentTimeMillis();
-        String metadataKey = SECKILL_VOUCHER_META_KEY + voucher.getVoucherId();
+        String metadataKey = SeckillKeys.meta(voucher.getVoucherId());
         Map<Object, Object> metadata = new HashMap<>();
         metadata.put("voucherId", String.valueOf(voucher.getVoucherId()));
         if (voucherInfo.getShopId() != null) {
@@ -120,8 +119,8 @@ public class SeckillVoucherRedisSynchronizer {
             return;
         }
         // 分开删除，兼容多个 key 不在同一 Redis Cluster slot 的情况。
-        stringRedisTemplate.delete(SECKILL_STOCK_KEY + voucherId);
-        stringRedisTemplate.delete(SECKILL_VOUCHER_META_KEY + voucherId);
+        stringRedisTemplate.delete(SeckillKeys.stock(voucherId));
+        stringRedisTemplate.delete(SeckillKeys.meta(voucherId));
         stringRedisTemplate.delete(SECKILL_VOUCHER_NULL_KEY + voucherId);
         stringRedisTemplate.opsForZSet().remove(SECKILL_ACTIVE_VOUCHERS_KEY, voucherId.toString());
         localCache.invalidate(voucherId);

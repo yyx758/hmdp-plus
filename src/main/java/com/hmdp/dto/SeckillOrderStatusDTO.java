@@ -11,6 +11,9 @@ public class SeckillOrderStatusDTO {
 
     @JsonSerialize(using = ToStringSerializer.class)
     private Long orderId;
+
+    @JsonSerialize(using = ToStringSerializer.class)
+    private Long voucherId;
     private String status;
 
     @JsonSerialize(using = ToStringSerializer.class)

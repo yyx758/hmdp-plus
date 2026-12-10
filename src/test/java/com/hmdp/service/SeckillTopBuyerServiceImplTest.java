@@ -28,7 +28,7 @@ class SeckillTopBuyerServiceImplTest {
         StringRedisTemplate redisTemplate = Mockito.mock(StringRedisTemplate.class);
         HashOperations<String, Object, Object> hashOperations = Mockito.mock(HashOperations.class);
         Mockito.when(redisTemplate.opsForHash()).thenReturn(hashOperations);
-        Mockito.when(hashOperations.get("seckill:meta:2", "shopId")).thenReturn("8");
+        Mockito.when(hashOperations.get("seckill:{2}:meta", "shopId")).thenReturn("8");
         ReflectionTestUtils.setField(service, "stringRedisTemplate", redisTemplate);
         ReflectionTestUtils.setField(service, "voucherMapper", Mockito.mock(VoucherMapper.class));
         ReflectionTestUtils.setField(service, "userMapper", Mockito.mock(UserMapper.class));

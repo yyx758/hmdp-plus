@@ -1,5 +1,6 @@
 package com.hmdp.service;
 
+import com.hmdp.utils.SeckillKeys;
 import com.hmdp.entity.SeckillVoucher;
 import com.hmdp.mapper.SeckillOrderOutboxMapper;
 import com.hmdp.mapper.VoucherOrderMapper;
@@ -11,10 +12,6 @@ import org.springframework.stereotype.Service;
 import java.util.List;
 import java.util.HashSet;
 import java.util.Set;
-
-import static com.hmdp.utils.RedisConstants.SECKILL_ORDER_KEY;
-import static com.hmdp.utils.RedisConstants.SECKILL_ORDER_ACCEPTED_AUDIT_KEY;
-import static com.hmdp.utils.RedisConstants.SECKILL_STOCK_KEY;
 
 /** Read-only stock audit. Redis reservations are never overwritten from MySQL. */
 @Slf4j
@@ -62,7 +59,7 @@ public class SeckillInventoryAuditService {
             int unpersisted = outboxMapper.countUnpersistedReservations(voucherId);
             Set<String> handoffs = handoffService.findAll(voucherId);
             Long unresolvedReceipts = redisTemplate.opsForZSet().zCard(
-                    SECKILL_ORDER_ACCEPTED_AUDIT_KEY);
+                    SeckillKeys.acceptedAudit(voucherId));
             if (unpersisted != 0 || (handoffs != null && !handoffs.isEmpty())
                     || (unresolvedReceipts != null && unresolvedReceipts > 0)) {
                 log.info("Seckill inventory audit deferred while reservations are in-flight, "
@@ -75,7 +72,7 @@ public class SeckillInventoryAuditService {
             if (current == null || current.getStock() == null) {
                 return;
             }
-            String redisValue = redisTemplate.opsForValue().get(SECKILL_STOCK_KEY + voucherId);
+            String redisValue = redisTemplate.opsForValue().get(SeckillKeys.stock(voucherId));
             if (redisValue == null) {
                 log.error("Seckill Redis stock key missing; manual recovery required, voucherId={}",
                         voucherId);
@@ -94,7 +91,7 @@ public class SeckillInventoryAuditService {
                     expectedUsers.add(String.valueOf(userId));
                 }
             }
-            Set<String> actualUsers = redisTemplate.opsForSet().members(SECKILL_ORDER_KEY + voucherId);
+            Set<String> actualUsers = redisTemplate.opsForSet().members(SeckillKeys.buyers(voucherId));
             if (actualUsers == null || !actualUsers.equals(expectedUsers)) {
                 log.error("Unexplained seckill purchase-set difference; no automatic repair, "
                                 + "voucherId={}, redisUsers={}, mysqlUsers={}",

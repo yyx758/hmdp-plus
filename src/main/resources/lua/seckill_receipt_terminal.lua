@@ -27,7 +27,7 @@ if parts[4] == 'CANCELLED' and status == 'SUCCESS' then
     return 0
 end
 redis.call('HSET', acceptedKey, orderId,
-        userId .. '|' .. voucherId .. '|' .. acceptedAt .. '|' .. status)
+        userId .. '|' .. voucherId .. '|' .. acceptedAt .. '|' .. status .. '|' .. (parts[5] or '0'))
 redis.call('ZADD', expireKey, expiresAt, orderId)
 redis.call('ZREM', auditKey, orderId)
 if status == 'CANCELLED' and redis.call('HGET', userIndexKey, userId) == orderId then

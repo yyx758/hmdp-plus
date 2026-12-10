@@ -92,15 +92,15 @@ class VoucherOrderSeckillTimeTest {
     }
 
     @Test
-    void passesTokenAndCurrentTimeIntoAtomicLuaScript() {
+    void passesVoucherKeysAndTokenIntoAtomicLuaScript() {
         mockLuaResult(4L);
 
         Result result = service.seckillVoucher(2L, "access-token");
 
         assertFalse(result.getSuccess());
         Mockito.verify(redisTemplate).execute(
-                any(RedisScript.class), eq(Collections.emptyList()),
-                eq("2"), eq("7"), eq("1001"), anyString(), eq("access-token"), eq("1"));
+                any(RedisScript.class), eq(java.util.Arrays.asList("seckill:{2}:stock", "seckill:{2}:buyers", "seckill:{2}:meta", "seckill:{2}:access:7", "seckill:{2}:handoff", "seckill:{2}:recovery", "seckill:{2}:accepted", "seckill:{2}:accepted:user", "seckill:{2}:accepted:audit")),
+                eq("2"), eq("7"), eq("1001"), eq("access-token"), eq("1"));
     }
 
     @Test
@@ -125,8 +125,8 @@ class VoucherOrderSeckillTimeTest {
         mockLuaResult(2L);
         service.seckillVoucher(2L, "access-token");
         Mockito.when(redisTemplate.execute(
-                any(RedisScript.class), eq(Collections.emptyList()),
-                anyString(), anyString(), anyString(), anyString(), anyString(), anyString()))
+                any(RedisScript.class), eq(java.util.Arrays.asList("seckill:{2}:stock", "seckill:{2}:buyers", "seckill:{2}:meta", "seckill:{2}:access:7", "seckill:{2}:handoff", "seckill:{2}:recovery", "seckill:{2}:accepted", "seckill:{2}:accepted:user", "seckill:{2}:accepted:audit")),
+                anyString(), anyString(), anyString(), anyString(), anyString()))
                 .thenThrow(new RedisConnectionFailureException("connection reset"));
         service.seckillVoucher(2L, "access-token");
 
@@ -157,8 +157,8 @@ class VoucherOrderSeckillTimeTest {
     @Test
     void returnsUnconfirmedWhenRedisDisconnectsDuringLuaExecution() {
         Mockito.when(redisTemplate.execute(
-                any(RedisScript.class), eq(Collections.emptyList()),
-                anyString(), anyString(), anyString(), anyString(), anyString(), anyString()))
+                any(RedisScript.class), eq(java.util.Arrays.asList("seckill:{2}:stock", "seckill:{2}:buyers", "seckill:{2}:meta", "seckill:{2}:access:7", "seckill:{2}:handoff", "seckill:{2}:recovery", "seckill:{2}:accepted", "seckill:{2}:accepted:user", "seckill:{2}:accepted:audit")),
+                anyString(), anyString(), anyString(), anyString(), anyString()))
                 .thenThrow(new RedisConnectionFailureException("redis down"));
 
         Result result = service.seckillVoucher(2L, "access-token");
@@ -215,7 +215,7 @@ class VoucherOrderSeckillTimeTest {
         Mockito.when(hashOperations.get("seckill:order:accepted", "1001"))
                 .thenReturn("7|2");
 
-        Result result = service.querySeckillOrderStatus(1001L);
+        Result result = service.querySeckillOrderStatus(1001L, 2L);
 
         assertTrue(result.getSuccess());
         assertEquals("PROCESSING", ((SeckillOrderStatusDTO) result.getData()).getStatus());
@@ -226,7 +226,7 @@ class VoucherOrderSeckillTimeTest {
         Mockito.when(hashOperations.get("seckill:order:accepted", "1001"))
                 .thenReturn("8|2");
 
-        assertFalse(service.querySeckillOrderStatus(1001L).getSuccess());
+        assertFalse(service.querySeckillOrderStatus(1001L, 2L).getSuccess());
     }
 
     @Test
@@ -236,7 +236,7 @@ class VoucherOrderSeckillTimeTest {
         Mockito.when(hashOperations.get("seckill:order:accepted", "1001"))
                 .thenReturn("7|2|123456789|PROCESSING");
 
-        Result result = service.querySeckillOrderStatus(1001L);
+        Result result = service.querySeckillOrderStatus(1001L, 2L);
 
         assertTrue(result.getSuccess());
         assertEquals("PROCESSING", ((SeckillOrderStatusDTO) result.getData()).getStatus());
@@ -249,7 +249,7 @@ class VoucherOrderSeckillTimeTest {
         Mockito.when(hashOperations.get("seckill:order:accepted", "1001"))
                 .thenReturn("7|2|123456789|SUCCESS");
 
-        Result result = service.querySeckillOrderStatus(1001L);
+        Result result = service.querySeckillOrderStatus(1001L, 2L);
 
         assertTrue(result.getSuccess());
         assertEquals("SUCCESS", ((SeckillOrderStatusDTO) result.getData()).getStatus());
@@ -262,7 +262,7 @@ class VoucherOrderSeckillTimeTest {
         Mockito.when(hashOperations.get("seckill:order:accepted", "1001"))
                 .thenThrow(new RedisConnectionFailureException("redis down"));
 
-        Result result = service.querySeckillOrderStatus(1001L);
+        Result result = service.querySeckillOrderStatus(1001L, 2L);
 
         assertTrue(result.getSuccess());
         assertEquals("UNKNOWN", ((SeckillOrderStatusDTO) result.getData()).getStatus());
@@ -270,7 +270,7 @@ class VoucherOrderSeckillTimeTest {
 
     @Test
     void activeOrderLookupFallsBackToAcceptanceIndex() {
-        Mockito.when(hashOperations.get("seckill:order:accepted:user:2", "7"))
+        Mockito.when(hashOperations.get("seckill:{2}:accepted:user", "7"))
                 .thenReturn("1001");
 
         Result result = service.queryActiveOrderId(2L);
@@ -281,7 +281,7 @@ class VoucherOrderSeckillTimeTest {
 
     @Test
     void staleAcceptanceIndexDoesNotResurrectCancelledOrder() {
-        Mockito.when(hashOperations.get("seckill:order:accepted:user:2", "7"))
+        Mockito.when(hashOperations.get("seckill:{2}:accepted:user", "7"))
                 .thenReturn("1001");
         Mockito.when(voucherOrderMapper.selectById(1001L)).thenReturn(
                 new VoucherOrder().setId(1001L).setUserId(7L)
@@ -296,8 +296,104 @@ class VoucherOrderSeckillTimeTest {
     @SuppressWarnings("unchecked")
     private void mockLuaResult(Long result) {
         Mockito.when(redisTemplate.execute(
-                any(RedisScript.class), eq(Collections.emptyList()),
-                anyString(), anyString(), anyString(), anyString(), anyString(), anyString()))
+                any(RedisScript.class), eq(java.util.Arrays.asList("seckill:{2}:stock", "seckill:{2}:buyers", "seckill:{2}:meta", "seckill:{2}:access:7", "seckill:{2}:handoff", "seckill:{2}:recovery", "seckill:{2}:accepted", "seckill:{2}:accepted:user", "seckill:{2}:accepted:audit")),
+                anyString(), anyString(), anyString(), anyString(), anyString()))
                 .thenReturn(result);
+    }
+    @Test
+    void mysqlMissUsesVoucherScopedReceiptAndIncludesVoucherId() {
+        Mockito.when(hashOperations.get("seckill:{2}:accepted", "1001"))
+                .thenReturn("7|2|123|PROCESSING|1");
+        Result result = service.querySeckillOrderStatus(1001L, 2L);
+        assertTrue(result.getSuccess());
+        assertEquals(2L, ((SeckillOrderStatusDTO) result.getData()).getVoucherId());
+        Mockito.verify(hashOperations, Mockito.never()).get("seckill:order:accepted", "1001");
+        Mockito.verify(outboxMapper).findByOrderId(1001L);
+    }
+
+    @Test
+    void withoutVoucherIdDoesNotReadRedis() {
+        Mockito.when(outboxMapper.findByOrderId(1001L))
+                .thenReturn(SeckillOrderOutboxEvent.pending(1001L, 2L, 7L, false));
+        assertTrue(service.querySeckillOrderStatus(1001L, null).getSuccess());
+        Mockito.verifyNoInteractions(hashOperations);
+    }
+    @Test
+    void completedMysqlOrderWinsOverStaleProcessingReceipt() {
+        Mockito.when(voucherOrderMapper.selectById(1001L)).thenReturn(new VoucherOrder()
+                .setId(1001L).setUserId(7L).setVoucherId(2L).setStatus(1));
+        Mockito.when(hashOperations.get("seckill:{2}:accepted", "1001"))
+                .thenReturn("7|2|123|PROCESSING|0");
+
+        Result result = service.querySeckillOrderStatus(1001L, 2L);
+
+        assertTrue(result.getSuccess());
+        SeckillOrderStatusDTO status = (SeckillOrderStatusDTO) result.getData();
+        assertEquals("SUCCESS", status.getStatus());
+        assertEquals(2L, status.getVoucherId());
+        Mockito.verifyNoInteractions(hashOperations, outboxMapper);
+    }
+
+    @Test
+    void manualReviewOutboxWinsOverStaleProcessingReceipt() {
+        Mockito.when(outboxMapper.findByOrderId(1001L)).thenReturn(
+                SeckillOrderOutboxEvent.pending(1001L, 2L, 7L, false)
+                        .setStatus(SeckillOrderOutboxEvent.STATUS_MANUAL_REVIEW));
+        Mockito.when(hashOperations.get("seckill:{2}:accepted", "1001"))
+                .thenReturn("7|2|123|PROCESSING|0");
+        Result result = service.querySeckillOrderStatus(1001L, 2L);
+        assertTrue(result.getSuccess());
+        assertEquals("MANUAL_REVIEW", ((SeckillOrderStatusDTO) result.getData()).getStatus());
+        Mockito.verifyNoInteractions(hashOperations);
+    }
+
+    @Test
+    void mysqlOrderOwnedByAnotherUserDoesNotFallBackToRedis() {
+        Mockito.when(voucherOrderMapper.selectById(1001L)).thenReturn(new VoucherOrder()
+                .setId(1001L).setUserId(8L).setVoucherId(2L));
+        assertFalse(service.querySeckillOrderStatus(1001L, 2L).getSuccess());
+        Mockito.verifyNoInteractions(hashOperations, outboxMapper);
+    }
+
+    @Test
+    void mysqlMissChecksVoucherReceiptThenLegacyReceipt() {
+        Mockito.when(hashOperations.get("seckill:order:accepted", "1001"))
+                .thenReturn("7|2|123|PROCESSING|0");
+
+        Result result = service.querySeckillOrderStatus(1001L, 2L);
+
+        assertTrue(result.getSuccess());
+        assertEquals("PROCESSING", ((SeckillOrderStatusDTO) result.getData()).getStatus());
+        org.mockito.InOrder order = Mockito.inOrder(voucherOrderMapper, outboxMapper, hashOperations);
+        order.verify(voucherOrderMapper).selectById(1001L);
+        order.verify(outboxMapper).findByOrderId(1001L);
+        order.verify(hashOperations).get("seckill:{2}:accepted", "1001");
+        order.verify(hashOperations).get("seckill:order:accepted", "1001");
+    }
+
+    @Test
+    void mysqlMissWithoutVoucherIdDoesNotReadEitherReceipt() {
+        Result result = service.querySeckillOrderStatus(1001L, null);
+        assertFalse(result.getSuccess());
+        assertEquals("订单处理结果不存在或尚未完成可靠受理", result.getErrorMsg());
+        Mockito.verifyNoInteractions(hashOperations);
+    }
+
+    @Test
+    void mysqlFailureWithoutVoucherIdReturnsUnknownWithoutRedis() {
+        Mockito.when(voucherOrderMapper.selectById(1001L))
+                .thenThrow(new DataAccessResourceFailureException("mysql down"));
+        Result result = service.querySeckillOrderStatus(1001L, null);
+        assertTrue(result.getSuccess());
+        assertEquals("UNKNOWN", ((SeckillOrderStatusDTO) result.getData()).getStatus());
+        Mockito.verifyNoInteractions(hashOperations);
+    }
+
+    @Test
+    void mysqlAvailableAndRedisUnavailableStillPropagatesRedisFailure() {
+        Mockito.when(hashOperations.get("seckill:{2}:accepted", "1001"))
+                .thenThrow(new RedisConnectionFailureException("redis down"));
+        org.junit.jupiter.api.Assertions.assertThrows(RedisConnectionFailureException.class,
+                () -> service.querySeckillOrderStatus(1001L, 2L));
     }
 }

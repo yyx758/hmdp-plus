@@ -378,7 +378,7 @@ public void onMessage(List<ConsumerRecord<String, SeckillOrderMessage>> records,
 | 4A.1 | 新增 `SeckillKeys`，全部 Java 调用方与 Lua 脚本改用新 key 布局（见上） | `mvn test` 全部通过 |
 | 4A.2 | Cluster 兼容测试：①静态扫描上述 Lua 文件，断言没有 `'seckill:` 字符串字面量拼 key；②对每个调用秒杀脚本的 Java 方法（mock `StringRedisTemplate` 捕获 `execute` 参数），断言所有 KEYS 含同一个 `{<v>}` | 新测试通过 |
 | 4A.3 R3 | `seckill_auto_issue.lua` 写入与 `seckill.lua` 相同的 key（受理凭证、用户受理索引、受理审计），`autoIssued=1`；审计补写 Outbox 时 `autoIssued` 取自凭证 | 嵌入式或 compose Redis 上分别执行两个脚本，写入的 key 集合（去掉 voucherId/userId 差异后）相同；凭证 `autoIssued` 正确 |
-| 4A.4 | 状态查询：下单响应带 `voucherId`；`GET /voucher-order/seckill/status/{orderId}?voucherId=` 先查新 key，查不到再查 7 天只读的旧全局 Hash；不带 `voucherId` 只查 MySQL 订单与 Outbox | 控制器与服务单元测试覆盖三种情况 |
+| 4A.4 | 状态查询：下单响应带 `voucherId`；`GET /voucher-order/seckill/status/{orderId}?voucherId=` 的查询顺序保持“MySQL 优先”不变：先查 MySQL 订单与 Outbox（权威结果）；MySQL 没有记录或不可用时，带 `voucherId` 才查 Redis 受理凭证，先查新 key、再查 7 天只读的旧全局 Hash；不带 `voucherId` 只查 MySQL | 控制器与服务单元测试覆盖三种情况 |
 | 4A.5 | `SeckillAcceptedOrderAuditService`、凭证清理：遍历“进行中 + 结束不足 7 天”的券（来自 `seckill:active-vouchers` 与 MySQL），逐券认领各自的审计 ZSet | 单元测试：两张券各自的审计 ZSet 都被处理 |
 | 4B.1 R1 配置 | `docker/redis/master.conf`、`replica.conf` 加 `min-replicas-to-write 1`、`min-replicas-max-lag 10` | 重建 Redis 后 `CONFIG GET min-replicas-to-write` 为 1 |
 | 4B.2 R1 WAIT | 专用 `seckillRedisTemplate`（`LettuceConnectionFactory`，`shareNativeConnection=false`，连接池；Sentinel/单机沿用现有配置来源）；同一个 `RedisCallback` 中 `EVALSHA`（`NOSCRIPT` 时回退 `EVAL`）后 `WAIT <wait-replicas> <wait-timeout-ms>`；脚本返回 0 且 WAIT ≥ wait-replicas → `PROCESSING`；否则 → `UNKNOWN`（带 orderId、voucherId），`seckill.accept.replica_unconfirmed` 加一；Redis 返回 `NOREPLICAS` 错误 → “结果未确认”，库存不变 | 单元测试覆盖三种分支；告警 `SeckillReplicaUnconfirmed`（1 分钟内 replica_unconfirmed 占下单成功数 1% 以上）写入规则文件 |

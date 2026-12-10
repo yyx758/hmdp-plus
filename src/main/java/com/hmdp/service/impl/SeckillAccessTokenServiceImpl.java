@@ -1,5 +1,6 @@
 package com.hmdp.service.impl;
 
+import com.hmdp.utils.SeckillKeys;
 import cn.hutool.core.lang.UUID;
 import cn.hutool.core.util.StrUtil;
 import com.hmdp.config.SeckillAccessTokenProperties;
@@ -12,8 +13,6 @@ import org.springframework.stereotype.Service;
 
 import jakarta.annotation.Resource;
 import java.util.Collections;
-
-import static com.hmdp.utils.RedisConstants.SECKILL_ACCESS_TOKEN_KEY;
 
 @Service
 public class SeckillAccessTokenServiceImpl implements ISeckillAccessTokenService {
@@ -102,13 +101,8 @@ public class SeckillAccessTokenServiceImpl implements ISeckillAccessTokenService
             throw new IllegalArgumentException("秒杀券ID和用户ID不能为空");
         }
     }
-   /*
-   * 为了redis集群创建TokenKey,SECKILL_ACCESS_TOKEN_KEY + "{" + voucherId + "}:" + userId;
-   * {voucherId}:用于让redis根据voucherId把相同卷的多个业务key分配到一个solt里面,否则会报错
-   * "seckill:access:token:{vocherId}+userId"
-   * */
     private String buildTokenKey(Long voucherId, Long userId) {
-        return SECKILL_ACCESS_TOKEN_KEY + "{" + voucherId + "}:" + userId;
+        return SeckillKeys.access(voucherId, userId);
     }
 
     /*

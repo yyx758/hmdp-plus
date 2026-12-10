@@ -51,9 +51,10 @@ class SeckillSubscriptionServiceImplTest {
         service.subscribe(2L, 7L);
 
         Mockito.verify(setOperations).add(
-                "seckill:subscribe:users:2", "7");
+                "seckill:{2}:subscribe:users", "7");
         Mockito.verify(zSetOperations).add(
-                eq("seckill:subscribe:queue:2"), eq("7"), Mockito.anyDouble());
+                eq("seckill:{2}:subscribe:queue"), eq("7"), Mockito.anyDouble());
+        Mockito.verify(hashOperations).put("seckill:{2}:subscribe:status", "7", "1");
     }
 
     @Test
@@ -66,9 +67,9 @@ class SeckillSubscriptionServiceImplTest {
         service.unsubscribe(2L, 7L);
 
         Mockito.verify(setOperations).remove(
-                "seckill:subscribe:users:2", "7");
+                "seckill:{2}:subscribe:users", "7");
         Mockito.verify(zSetOperations).remove(
-                "seckill:subscribe:queue:2", "7");
+                "seckill:{2}:subscribe:queue", "7");
     }
 
     private static <T> T eq(T value) {

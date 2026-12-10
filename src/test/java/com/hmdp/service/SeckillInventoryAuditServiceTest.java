@@ -56,7 +56,7 @@ class SeckillInventoryAuditServiceTest {
 
     @Test
     void unresolvedAcceptanceReceiptsDeferAggregateComparison() {
-        Mockito.when(sortedSets.zCard("seckill:order:accepted:audit")).thenReturn(1L);
+        Mockito.when(sortedSets.zCard("seckill:{2}:accepted:audit")).thenReturn(1L);
 
         service.auditVoucher(2L);
 
@@ -67,15 +67,15 @@ class SeckillInventoryAuditServiceTest {
     void settledAuditOnlyReadsStockAndPurchaseSet() {
         Mockito.when(voucherService.getById(2L)).thenReturn(
                 new SeckillVoucher().setVoucherId(2L).setStock(25));
-        Mockito.when(values.get("seckill:stock:2")).thenReturn("20");
+        Mockito.when(values.get("seckill:{2}:stock")).thenReturn("20");
         Mockito.when(orderMapper.findActiveUserIds(2L)).thenReturn(Arrays.asList(7L, 8L));
-        Mockito.when(sets.members("seckill:order:2"))
+        Mockito.when(sets.members("seckill:{2}:buyers"))
                 .thenReturn(new HashSet<>(Collections.singletonList("7")));
 
         service.auditVoucher(2L);
 
-        Mockito.verify(values).get("seckill:stock:2");
-        Mockito.verify(sets).members("seckill:order:2");
+        Mockito.verify(values).get("seckill:{2}:stock");
+        Mockito.verify(sets).members("seckill:{2}:buyers");
         Mockito.verifyNoMoreInteractions(values, sets);
     }
 }

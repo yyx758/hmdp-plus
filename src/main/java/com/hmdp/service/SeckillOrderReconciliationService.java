@@ -1,5 +1,6 @@
 package com.hmdp.service;
 
+import com.hmdp.utils.SeckillKeys;
 import com.hmdp.entity.SeckillVoucher;
 import com.hmdp.kafka.outbox.SeckillOrderOutboxEvent;
 import com.hmdp.mapper.SeckillOrderOutboxMapper;
@@ -20,10 +21,7 @@ import java.util.Set;
 import java.util.UUID;
 import java.util.concurrent.TimeUnit;
 
-import static com.hmdp.utils.RedisConstants.SECKILL_RECOVERY_KEY;
 import static com.hmdp.utils.RedisConstants.SECKILL_RECONCILIATION_LEADER_KEY;
-import static com.hmdp.utils.RedisConstants.SECKILL_ORDER_KEY;
-
 /**
  * 仅供人工灾难恢复的 Redis 状态重建工具。
  *
@@ -39,6 +37,8 @@ public class SeckillOrderReconciliationService {
             loadScript("lua/seckill_rebuild.lua");
     private static final DefaultRedisScript<Long> UNLOCK_SCRIPT =
             loadScript("lua/seckill_recovery_unlock.lua");
+    private static final DefaultRedisScript<Long> LEADER_UNLOCK_SCRIPT =
+            loadScript("lua/compare_delete.lua");
     private static final DefaultRedisScript<Long> RENEW_SCRIPT =
             loadScript("lua/seckill_recovery_renew.lua");
 
@@ -86,7 +86,7 @@ public class SeckillOrderReconciliationService {
             reconcileAllVouchers();
         } finally {
             stringRedisTemplate.execute(
-                    UNLOCK_SCRIPT, Collections.emptyList(), "all", token);
+                    LEADER_UNLOCK_SCRIPT, Collections.singletonList(SECKILL_RECONCILIATION_LEADER_KEY), token);
         }
     }
 
@@ -105,8 +105,8 @@ public class SeckillOrderReconciliationService {
     public void reconcileVoucher(SeckillVoucher voucher) {
         Long voucherId = voucher.getVoucherId();
         String token = UUID.randomUUID().toString();
-        String recoveryKey = SECKILL_RECOVERY_KEY + voucherId;
-        String stagingOrderKey = SECKILL_ORDER_KEY + "rebuild:" + voucherId + ":" + token;
+        String recoveryKey = SeckillKeys.recovery(voucherId);
+        String stagingOrderKey = SeckillKeys.buyers(voucherId) + ":rebuild:" + token;
         Boolean locked = stringRedisTemplate.opsForValue().setIfAbsent(
                 recoveryKey, token, recoveryLeaseSeconds, TimeUnit.SECONDS);
         if (!Boolean.TRUE.equals(locked)) {
@@ -140,8 +140,9 @@ public class SeckillOrderReconciliationService {
                     stagingOrderKey, Math.max(60L, recoveryLeaseSeconds * 2L), TimeUnit.SECONDS);
             writeUsersInBatches(voucherId, token, stagingOrderKey, purchasedUserIds);
             Long rebuilt = stringRedisTemplate.execute(
-                    REBUILD_SCRIPT, Collections.emptyList(), voucherId.toString(), token,
-                    String.valueOf(expectedStock), stagingOrderKey);
+                    REBUILD_SCRIPT, java.util.Arrays.asList(SeckillKeys.stock(voucherId),
+                            SeckillKeys.buyers(voucherId), recoveryKey, stagingOrderKey),
+                    token, String.valueOf(expectedStock));
             if (!Long.valueOf(1L).equals(rebuilt)) {
                 throw new IllegalStateException("Redis 秒杀投影重建租约已失效，voucherId=" + voucherId);
             }
@@ -152,7 +153,7 @@ public class SeckillOrderReconciliationService {
         } catch (RuntimeException e) {
             stringRedisTemplate.delete(stagingOrderKey);
             stringRedisTemplate.execute(
-                    UNLOCK_SCRIPT, Collections.emptyList(), voucherId.toString(), token);
+                    UNLOCK_SCRIPT, Collections.singletonList(recoveryKey), token);
             throw e;
         }
     }
@@ -176,7 +177,7 @@ public class SeckillOrderReconciliationService {
 
     private void renewRecoveryLease(Long voucherId, String token) {
         Long renewed = stringRedisTemplate.execute(
-                RENEW_SCRIPT, Collections.emptyList(), voucherId.toString(), token,
+                RENEW_SCRIPT, Collections.singletonList(SeckillKeys.recovery(voucherId)), token,
                 String.valueOf(recoveryLeaseSeconds));
         if (!Long.valueOf(1L).equals(renewed)) {
             throw new IllegalStateException(

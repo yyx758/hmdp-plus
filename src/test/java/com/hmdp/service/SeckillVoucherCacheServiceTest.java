@@ -82,7 +82,7 @@ class SeckillVoucherCacheServiceTest {
 
     @Test
     void redisHitWarmsLocalCache() {
-        Mockito.when(hashOperations.entries("seckill:meta:2"))
+        Mockito.when(hashOperations.entries("seckill:{2}:meta"))
                 .thenReturn(redisMetadata(System.currentTimeMillis() + 60_000));
 
         SeckillVoucherCacheDTO result = service(Runnable::run).queryById(2L);
@@ -95,7 +95,7 @@ class SeckillVoucherCacheServiceTest {
 
     @Test
     void cachedNullShortCircuitsDatabaseLookup() {
-        Mockito.when(hashOperations.entries("seckill:meta:2"))
+        Mockito.when(hashOperations.entries("seckill:{2}:meta"))
                 .thenReturn(Collections.emptyMap());
         Mockito.when(redisTemplate.hasKey("seckill:meta:null:2")).thenReturn(true);
 
@@ -106,7 +106,7 @@ class SeckillVoucherCacheServiceTest {
 
     @Test
     void distributedLockPerformsDoubleCheckBeforeDatabase() throws InterruptedException {
-        Mockito.when(hashOperations.entries("seckill:meta:2"))
+        Mockito.when(hashOperations.entries("seckill:{2}:meta"))
                 .thenReturn(Collections.emptyMap())
                 .thenReturn(redisMetadata(System.currentTimeMillis() + 60_000));
         Mockito.when(redisTemplate.hasKey("seckill:meta:null:2")).thenReturn(false);
@@ -122,7 +122,7 @@ class SeckillVoucherCacheServiceTest {
 
     @Test
     void databaseMissWritesShortLivedNullValue() throws InterruptedException {
-        Mockito.when(hashOperations.entries("seckill:meta:2"))
+        Mockito.when(hashOperations.entries("seckill:{2}:meta"))
                 .thenReturn(Collections.emptyMap());
         Mockito.when(redisTemplate.hasKey("seckill:meta:null:2")).thenReturn(false);
         Mockito.when(lock.tryLock(200L, 10_000L, TimeUnit.MILLISECONDS)).thenReturn(true);
@@ -140,7 +140,7 @@ class SeckillVoucherCacheServiceTest {
 
     @Test
     void lockContentionDoesNotFallThroughToDatabase() throws InterruptedException {
-        Mockito.when(hashOperations.entries("seckill:meta:2"))
+        Mockito.when(hashOperations.entries("seckill:{2}:meta"))
                 .thenReturn(Collections.emptyMap());
         Mockito.when(redisTemplate.hasKey("seckill:meta:null:2")).thenReturn(false);
         Mockito.when(lock.tryLock(200L, 10_000L, TimeUnit.MILLISECONDS)).thenReturn(false);
@@ -154,7 +154,7 @@ class SeckillVoucherCacheServiceTest {
     void logicalExpiryReturnsStaleValueAndRebuildsAsynchronously() throws InterruptedException {
         AtomicReference<Runnable> submittedTask = new AtomicReference<>();
         Executor capturingExecutor = submittedTask::set;
-        Mockito.when(hashOperations.entries("seckill:meta:2"))
+        Mockito.when(hashOperations.entries("seckill:{2}:meta"))
                 .thenReturn(redisMetadata(System.currentTimeMillis() - 1));
         Mockito.when(lock.tryLock(0L, 10_000L, TimeUnit.MILLISECONDS)).thenReturn(true);
         Mockito.when(lock.isHeldByCurrentThread()).thenReturn(true);

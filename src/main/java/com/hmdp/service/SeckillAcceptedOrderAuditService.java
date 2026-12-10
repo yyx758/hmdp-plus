@@ -1,5 +1,6 @@
 package com.hmdp.service;
 
+import com.hmdp.utils.SeckillKeys;
 import com.hmdp.entity.VoucherOrder;
 import com.hmdp.kafka.outbox.SeckillOrderOutboxEvent;
 import com.hmdp.mapper.SeckillOrderOutboxMapper;
@@ -16,9 +17,6 @@ import org.springframework.stereotype.Service;
 import java.util.Collections;
 import java.util.List;
 
-import static com.hmdp.utils.RedisConstants.SECKILL_ORDER_ACCEPTED_AUDIT_KEY;
-import static com.hmdp.utils.RedisConstants.SECKILL_ORDER_ACCEPTED_KEY;
-
 /** Advances accepted orders by orderId; it never changes Redis stock or purchase eligibility. */
 @Slf4j
 @Service
@@ -31,6 +29,7 @@ public class SeckillAcceptedOrderAuditService {
     private final SeckillOrderOutboxMapper outboxMapper;
     private final SeckillOrderOutboxBatchWriter batchWriter;
     private final SeckillOrderReceiptService receiptService;
+    private final SeckillReceiptVoucherRegistry voucherRegistry;
     private final int batchSize;
     private final long retryMillis;
 
@@ -40,6 +39,7 @@ public class SeckillAcceptedOrderAuditService {
             SeckillOrderOutboxMapper outboxMapper,
             SeckillOrderOutboxBatchWriter batchWriter,
             SeckillOrderReceiptService receiptService,
+            SeckillReceiptVoucherRegistry voucherRegistry,
             @Value("${hmdp.seckill.audit.batch-size:200}") int batchSize,
             @Value("${hmdp.seckill.audit.retry-millis:300000}") long retryMillis) {
         this.redisTemplate = redisTemplate;
@@ -47,32 +47,35 @@ public class SeckillAcceptedOrderAuditService {
         this.outboxMapper = outboxMapper;
         this.batchWriter = batchWriter;
         this.receiptService = receiptService;
+        this.voucherRegistry = voucherRegistry;
         this.batchSize = Math.max(1, batchSize);
         this.retryMillis = Math.max(1000L, retryMillis);
     }
 
     @Scheduled(fixedDelayString = "${hmdp.seckill.audit.poll-delay-ms:60000}")
     public void auditDueReceipts() {
-        for (int index = 0; index < batchSize; index++) {
-            String orderId;
-            try {
-                orderId = redisTemplate.execute(CLAIM_SCRIPT,
-                        Collections.singletonList(SECKILL_ORDER_ACCEPTED_AUDIT_KEY),
-                        String.valueOf(System.currentTimeMillis()),
-                        String.valueOf(retryMillis));
-            } catch (RuntimeException e) {
-                log.error("Cannot claim accepted-order audit task", e);
-                return;
-            }
-            if (orderId == null) {
-                return;
-            }
-            try {
-                auditOne(Long.valueOf(orderId));
-            } catch (RuntimeException e) {
-                // The Redis audit score was moved forward by a lease. A crash or DB outage
-                // causes another attempt after the lease rather than losing the task.
-                log.error("Accepted seckill order remains unresolved, orderId={}", orderId, e);
+        for (Long voucherId : voucherRegistry.voucherIds()) {
+            for (int index = 0; index < batchSize; index++) {
+                String orderId;
+                try {
+                    orderId = redisTemplate.execute(CLAIM_SCRIPT,
+                            Collections.singletonList(SeckillKeys.acceptedAudit(voucherId)),
+                            String.valueOf(System.currentTimeMillis()),
+                            String.valueOf(retryMillis));
+                } catch (RuntimeException e) {
+                    log.error("Cannot claim accepted-order audit task, voucherId={}", voucherId, e);
+                    break;
+                }
+                if (orderId == null) {
+                    break;
+                }
+                try {
+                    auditOne(voucherId, Long.valueOf(orderId));
+                } catch (RuntimeException e) {
+                    // The Redis audit score was moved forward by a lease. A crash or DB outage
+                    // causes another attempt after the lease rather than losing the task.
+                    log.error("Accepted seckill order remains unresolved, orderId={}", orderId, e);
+                }
             }
         }
     }
@@ -94,19 +97,21 @@ public class SeckillAcceptedOrderAuditService {
         }
     }
 
-    void auditOne(Long orderId) {
+    void auditOne(Long voucherId, Long orderId) {
         Object raw = redisTemplate.opsForHash().get(
-                SECKILL_ORDER_ACCEPTED_KEY, orderId.toString());
+                SeckillKeys.accepted(voucherId), orderId.toString());
         if (raw == null) {
             log.error("Accepted-order audit marker has no receipt, orderId={}", orderId);
             return;
         }
         String[] parts = raw.toString().split("\\|", -1);
-        if (parts.length != 4 && parts.length != 2) {
+        if (parts.length != 5 && parts.length != 4 && parts.length != 2) {
             throw new IllegalStateException("Malformed acceptance receipt, orderId=" + orderId);
         }
         Long userId = Long.valueOf(parts[0]);
-        Long voucherId = Long.valueOf(parts[1]);
+        if (!voucherId.toString().equals(parts[1])) {
+            throw new IllegalStateException("Receipt voucher mismatch");
+        }
         VoucherOrder order = orderMapper.selectById(orderId);
         if (order != null) {
             verifyIdentity(orderId, userId, voucherId, order.getUserId(), order.getVoucherId());
@@ -122,7 +127,7 @@ public class SeckillAcceptedOrderAuditService {
             return;
         }
 
-        if (parts.length == 4 && ("SUCCESS".equals(parts[3])
+        if (parts.length >= 4 && ("SUCCESS".equals(parts[3])
                 || "CANCELLED".equals(parts[3]))) {
             log.error("Terminal acceptance receipt has no MySQL order; manual data recovery "
                     + "required, orderId={}, receiptStatus={}", orderId, parts[3]);
@@ -132,7 +137,7 @@ public class SeckillAcceptedOrderAuditService {
         SeckillOrderOutboxEvent event = outboxMapper.findByOrderId(orderId);
         if (event == null) {
             batchWriter.insertCommitted(Collections.singletonList(
-                    SeckillOrderOutboxEvent.pending(orderId, voucherId, userId, false)));
+                    SeckillOrderOutboxEvent.pending(orderId, voucherId, userId, parts.length == 5 && "1".equals(parts[4]))));
             log.warn("Recovered accepted order from Redis receipt, orderId={}", orderId);
             return;
         }

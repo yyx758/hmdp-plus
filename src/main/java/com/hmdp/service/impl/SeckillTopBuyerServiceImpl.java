@@ -1,5 +1,6 @@
 package com.hmdp.service.impl;
 
+import com.hmdp.utils.SeckillKeys;
 import com.hmdp.config.SeckillMarketingProperties;
 import com.hmdp.dto.TopBuyerDTO;
 import com.hmdp.entity.User;
@@ -33,8 +34,6 @@ import java.util.concurrent.TimeUnit;
 
 import static com.hmdp.utils.RedisConstants.SECKILL_TOP_BUYERS_DAILY_KEY;
 import static com.hmdp.utils.RedisConstants.SECKILL_TOP_BUYER_RECORDED_KEY;
-import static com.hmdp.utils.RedisConstants.SECKILL_VOUCHER_META_KEY;
-
 @Service
 public class SeckillTopBuyerServiceImpl implements ISeckillTopBuyerService {
 
@@ -175,7 +174,7 @@ public class SeckillTopBuyerServiceImpl implements ISeckillTopBuyerService {
 
     private Long resolveShopId(Long voucherId) {
         Object cached = stringRedisTemplate.opsForHash()
-                .get(SECKILL_VOUCHER_META_KEY + voucherId, "shopId");
+                .get(SeckillKeys.meta(voucherId), "shopId");
         if (cached != null) {
             try {
                 return Long.valueOf(cached.toString());

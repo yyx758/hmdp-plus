@@ -47,14 +47,16 @@ class SeckillOrderReconciliationServiceTest {
         Mockito.when(redisTemplate.opsForValue()).thenReturn(values);
         Mockito.when(redisTemplate.opsForSet()).thenReturn(setOperations);
         Mockito.when(values.setIfAbsent(
-                eq("seckill:recovery:2"), any(), eq(30L), eq(TimeUnit.SECONDS)))
+                eq("seckill:{2}:recovery"), any(), eq(30L), eq(TimeUnit.SECONDS)))
                 .thenReturn(true);
         rebuildArguments = new AtomicReference<>();
         Mockito.when(redisTemplate.execute(
-                any(RedisScript.class), eq(Collections.emptyList()), Mockito.any(Object[].class)))
+                any(RedisScript.class), Mockito.anyList(), Mockito.any(Object[].class)))
                 .thenAnswer(invocation -> {
                     Object[] args = invocation.getArguments();
+                    if (((java.util.List<?>) args[1]).size() != 4) return 1L;
                     List<String> captured = new java.util.ArrayList<>();
+                    captured.addAll((java.util.List<String>) args[1]);
                     for (int index = 2; index < args.length; index++) {
                         Object value = args[index];
                         if (value instanceof String[]) {
@@ -87,8 +89,12 @@ class SeckillOrderReconciliationServiceTest {
         service.reconcileVoucher(new SeckillVoucher().setVoucherId(2L).setStock(10));
 
         List<String> values = rebuildArguments.get();
-        assertEquals("2", values.get(0));
-        assertEquals("8", values.get(2));
+        assertEquals("seckill:{2}:stock", values.get(0));
+        org.junit.jupiter.api.Assertions.assertTrue(values.subList(0, 4).stream()
+                .allMatch(key -> key.contains("{2}")));
+        Mockito.verify(redisTemplate, Mockito.atLeastOnce()).execute(any(RedisScript.class),
+                eq(Collections.singletonList("seckill:{2}:recovery")), any(), any());
+        assertEquals("8", values.get(5));
         String stagingKey = values.get(3);
         Mockito.verify(setOperations).add(stagingKey, "__hmdp_rebuild_staging__");
         Mockito.verify(setOperations, Mockito.times(3)).add(
@@ -102,7 +108,7 @@ class SeckillOrderReconciliationServiceTest {
                 .setBeginTime(now.minusMinutes(1)).setEndTime(now.plusMinutes(1));
         Mockito.when(voucherService.list()).thenReturn(Collections.singletonList(active));
         Mockito.when(redisTemplate.opsForValue().setIfAbsent(
-                eq("seckill:recovery:all"), any(), eq(3600L), eq(TimeUnit.SECONDS)))
+                eq("seckill:reconciliation:leader"), any(), eq(3600L), eq(TimeUnit.SECONDS)))
                 .thenReturn(true);
 
         service.reconcileAll();
@@ -114,11 +120,20 @@ class SeckillOrderReconciliationServiceTest {
     @Test
     void scheduledFullReconciliationSkipsScanWithoutGlobalLease() {
         Mockito.when(redisTemplate.opsForValue().setIfAbsent(
-                eq("seckill:recovery:all"), any(), eq(3600L), eq(TimeUnit.SECONDS)))
+                eq("seckill:reconciliation:leader"), any(), eq(3600L), eq(TimeUnit.SECONDS)))
                 .thenReturn(false);
 
         service.reconcileAll();
 
         Mockito.verifyNoInteractions(voucherService);
+    }
+    @Test
+    void failedRebuildUnlocksOnlyTheVoucherRecoveryKey() {
+        Mockito.when(outboxMapper.findUnpersistedEvents(2L))
+                .thenThrow(new IllegalStateException("database unavailable"));
+        org.junit.jupiter.api.Assertions.assertThrows(IllegalStateException.class,
+                () -> service.reconcileVoucher(new SeckillVoucher().setVoucherId(2L).setStock(10)));
+        Mockito.verify(redisTemplate).execute(any(RedisScript.class),
+                eq(Collections.singletonList("seckill:{2}:recovery")), any());
     }
 }

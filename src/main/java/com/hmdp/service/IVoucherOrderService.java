@@ -20,7 +20,11 @@ public interface IVoucherOrderService extends IService<VoucherOrder> {
         return seckillVoucher(voucherId, null);
     }
 
-    Result querySeckillOrderStatus(Long orderId);
+    Result querySeckillOrderStatus(Long orderId, Long voucherId);
+
+    default Result querySeckillOrderStatus(Long orderId) {
+        return querySeckillOrderStatus(orderId, null);
+    }
 
     Result queryActiveOrderId(Long voucherId);
 

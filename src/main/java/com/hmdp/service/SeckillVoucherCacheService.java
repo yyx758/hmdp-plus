@@ -1,5 +1,6 @@
 package com.hmdp.service;
 
+import com.hmdp.utils.SeckillKeys;
 import com.hmdp.cache.SeckillVoucherBloomFilter;
 import com.hmdp.cache.SeckillVoucherLocalCache;
 import com.hmdp.dto.SeckillVoucherCacheDTO;
@@ -23,7 +24,6 @@ import java.util.concurrent.ThreadLocalRandom;
 import java.util.concurrent.TimeUnit;
 
 import static com.hmdp.utils.RedisConstants.LOCK_SECKILL_VOUCHER_REBUILD_KEY;
-import static com.hmdp.utils.RedisConstants.SECKILL_VOUCHER_META_KEY;
 import static com.hmdp.utils.RedisConstants.SECKILL_VOUCHER_NULL_KEY;
 
 /**
@@ -186,7 +186,7 @@ public class SeckillVoucherCacheService {
 
     private RedisCacheEntry readRedis(Long voucherId) {
         Map<Object, Object> metadata = stringRedisTemplate.opsForHash()
-                .entries(SECKILL_VOUCHER_META_KEY + voucherId);
+                .entries(SeckillKeys.meta(voucherId));
         if (metadata == null || metadata.isEmpty()) {
             return null;
         }

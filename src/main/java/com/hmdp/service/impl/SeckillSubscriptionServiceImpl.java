@@ -1,5 +1,6 @@
 package com.hmdp.service.impl;
 
+import com.hmdp.utils.SeckillKeys;
 import com.hmdp.config.SeckillMarketingProperties;
 import com.hmdp.dto.VoucherSubscribeStatusDTO;
 import com.hmdp.entity.SeckillVoucher;
@@ -21,11 +22,6 @@ import java.util.LinkedHashSet;
 import java.util.List;
 import java.util.Set;
 import java.util.concurrent.TimeUnit;
-
-import static com.hmdp.utils.RedisConstants.SECKILL_SUBSCRIBE_QUEUE_KEY;
-import static com.hmdp.utils.RedisConstants.SECKILL_SUBSCRIBE_STATUS_KEY;
-import static com.hmdp.utils.RedisConstants.SECKILL_SUBSCRIBE_USER_KEY;
-import static com.hmdp.utils.RedisConstants.SECKILL_VOUCHER_META_KEY;
 
 @Service
 public class SeckillSubscriptionServiceImpl implements ISeckillSubscriptionService {
@@ -145,7 +141,7 @@ public class SeckillSubscriptionServiceImpl implements ISeckillSubscriptionServi
             throw new BusinessException("优惠券ID不能为空");
         }
         Long redisTtl = stringRedisTemplate.getExpire(
-                SECKILL_VOUCHER_META_KEY + voucherId, TimeUnit.SECONDS);
+                SeckillKeys.meta(voucherId), TimeUnit.SECONDS);
         if (redisTtl != null && redisTtl > 0) {
             return redisTtl;
         }
@@ -191,18 +187,18 @@ public class SeckillSubscriptionServiceImpl implements ISeckillSubscriptionServi
     }
 
     private String orderKey(Long voucherId) {
-        return "seckill:order:" + voucherId;
+        return SeckillKeys.buyers(voucherId);
     }
 
     private String subscriberKey(Long voucherId) {
-        return SECKILL_SUBSCRIBE_USER_KEY + voucherId;
+        return SeckillKeys.subscribers(voucherId);
     }
 
     private String queueKey(Long voucherId) {
-        return SECKILL_SUBSCRIBE_QUEUE_KEY + voucherId;
+        return SeckillKeys.subscribeQueue(voucherId);
     }
 
     private String statusKey(Long voucherId) {
-        return SECKILL_SUBSCRIBE_STATUS_KEY + voucherId;
+        return SeckillKeys.subscribeStatus(voucherId);
     }
 }

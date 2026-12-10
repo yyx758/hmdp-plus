@@ -1,10 +1,9 @@
-local voucherId = ARGV[1]
-local recoveryToken = ARGV[2]
-local expectedStock = ARGV[3]
-local stagingOrderKey = ARGV[4]
-local stockKey = 'seckill:stock:' .. voucherId
-local orderKey = 'seckill:order:' .. voucherId
-local recoveryKey = 'seckill:recovery:' .. voucherId
+local stockKey = KEYS[1]
+local orderKey = KEYS[2]
+local recoveryKey = KEYS[3]
+local stagingOrderKey = KEYS[4]
+local recoveryToken = ARGV[1]
+local expectedStock = ARGV[2]
 
 if redis.call('GET', recoveryKey) ~= recoveryToken then
     return 0

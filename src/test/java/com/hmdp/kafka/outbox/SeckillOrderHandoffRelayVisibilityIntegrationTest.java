@@ -25,8 +25,8 @@ import java.util.concurrent.ThreadLocalRandom;
 import java.util.concurrent.TimeUnit;
 
 import static com.hmdp.utils.RedisConstants.SECKILL_ACTIVE_VOUCHERS_KEY;
-import static com.hmdp.utils.RedisConstants.seckillHandoffLeaseKey;
-import static com.hmdp.utils.RedisConstants.seckillRelayPausedKey;
+import static com.hmdp.utils.SeckillKeys.handoffLease;
+import static com.hmdp.utils.SeckillKeys.relayPaused;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertNotNull;
 import static org.junit.jupiter.api.Assertions.assertTrue;
@@ -73,9 +73,9 @@ class SeckillOrderHandoffRelayVisibilityIntegrationTest {
         } finally {
             try {
                 redis.delete(Arrays.asList(handoffService.buildKey(voucherId),
-                        handoffService.buildKey(probeVoucherId), seckillHandoffLeaseKey(voucherId),
-                        seckillHandoffLeaseKey(probeVoucherId), seckillRelayPausedKey(voucherId),
-                        seckillRelayPausedKey(probeVoucherId)));
+                        handoffService.buildKey(probeVoucherId), handoffLease(voucherId),
+                        handoffLease(probeVoucherId), relayPaused(voucherId),
+                        relayPaused(probeVoucherId)));
             } finally {
                 jdbc.update("DELETE FROM tb_seckill_order_outbox WHERE voucher_id IN (?, ?)",
                         voucherId, probeVoucherId);
@@ -94,11 +94,11 @@ class SeckillOrderHandoffRelayVisibilityIntegrationTest {
         relay.start();
 
         long readyDeadline = System.nanoTime() + TimeUnit.SECONDS.toNanos(10);
-        while (!Boolean.TRUE.equals(redis.hasKey(seckillHandoffLeaseKey(probeVoucherId)))
+        while (!Boolean.TRUE.equals(redis.hasKey(handoffLease(probeVoucherId)))
                 && System.nanoTime() < readyDeadline) {
             Thread.sleep(50);
         }
-        assertTrue(Boolean.TRUE.equals(redis.hasKey(seckillHandoffLeaseKey(probeVoucherId))),
+        assertTrue(Boolean.TRUE.equals(redis.hasKey(handoffLease(probeVoucherId))),
                 "relay did not finish its first registry refresh");
 
         long orderId = 8_500_000_000_000_000L + voucherId;
