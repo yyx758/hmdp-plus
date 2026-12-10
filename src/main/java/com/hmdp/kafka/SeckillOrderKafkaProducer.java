@@ -6,7 +6,7 @@ import org.springframework.beans.factory.annotation.Value;
 import org.springframework.kafka.core.KafkaTemplate;
 import org.springframework.kafka.support.SendResult;
 import org.springframework.stereotype.Component;
-import org.springframework.util.concurrent.ListenableFuture;
+import java.util.concurrent.CompletableFuture;
 
 @Component
 public class SeckillOrderKafkaProducer {
@@ -22,7 +22,7 @@ public class SeckillOrderKafkaProducer {
         this.topic = topic;
     }
 
-    public ListenableFuture<SendResult<String, SeckillOrderMessage>> send(
+    public CompletableFuture<SendResult<String, SeckillOrderMessage>> send(
             SeckillOrderMessage message) {
         return kafkaTemplate.send(topic, String.valueOf(message.getVoucherId()), message);
     }

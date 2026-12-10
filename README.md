@@ -160,10 +160,10 @@ Caffeine L1
 
 ## 技术栈
 
-- Java 8 / Spring Boot 2.3 / Maven
-- MyBatis-Plus / MySQL 5.7 / Flyway
+- Java 17 / Spring Boot 3.5 / Maven
+- MyBatis-Plus / MySQL 8.0 / Flyway
 - Redis 6.2 / Sentinel / Redisson / Lua / Caffeine
-- Kafka / Transactional Outbox
+- Kafka 3.9 (KRaft) / spring-kafka 3.3 / Transactional Outbox
 - Docker Compose / JMeter / Nginx `limit_req`
 
 ## 快速启动

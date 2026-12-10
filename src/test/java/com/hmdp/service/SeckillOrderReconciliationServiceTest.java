@@ -51,7 +51,7 @@ class SeckillOrderReconciliationServiceTest {
                 .thenReturn(true);
         rebuildArguments = new AtomicReference<>();
         Mockito.when(redisTemplate.execute(
-                any(RedisScript.class), eq(Collections.emptyList()), Mockito.<String[]>any()))
+                any(RedisScript.class), eq(Collections.emptyList()), Mockito.any(Object[].class)))
                 .thenAnswer(invocation -> {
                     Object[] args = invocation.getArguments();
                     List<String> captured = new java.util.ArrayList<>();
@@ -92,7 +92,7 @@ class SeckillOrderReconciliationServiceTest {
         String stagingKey = values.get(3);
         Mockito.verify(setOperations).add(stagingKey, "__hmdp_rebuild_staging__");
         Mockito.verify(setOperations, Mockito.times(3)).add(
-                eq(stagingKey), Mockito.<String[]>any());
+                eq(stagingKey), Mockito.any(String[].class));
     }
 
     @Test

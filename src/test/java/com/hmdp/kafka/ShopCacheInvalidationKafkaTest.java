@@ -12,7 +12,7 @@ import org.mockito.Mockito;
 import org.springframework.kafka.core.KafkaTemplate;
 import org.springframework.kafka.support.Acknowledgment;
 import org.springframework.kafka.support.SendResult;
-import org.springframework.util.concurrent.SettableListenableFuture;
+import java.util.concurrent.CompletableFuture;
 
 import static org.junit.jupiter.api.Assertions.assertThrows;
 
@@ -83,9 +83,9 @@ class ShopCacheInvalidationKafkaTest {
     void dltRecoveryFailsWhenBrokerDoesNotAcknowledgeTheDltRecord() {
         @SuppressWarnings("unchecked")
         KafkaOperations<Object, Object> kafkaOperations = Mockito.mock(KafkaOperations.class);
-        SettableListenableFuture<SendResult<Object, Object>> future =
-                new SettableListenableFuture<>();
-        future.setException(new IllegalStateException("dlt broker unavailable"));
+        CompletableFuture<SendResult<Object, Object>> future =
+                new CompletableFuture<>();
+        future.completeExceptionally(new IllegalStateException("dlt broker unavailable"));
         Mockito.when(kafkaOperations.send(Mockito.any(ProducerRecord.class)))
                 .thenReturn(future);
         SynchronousDeadLetterPublishingRecoverer recoverer =

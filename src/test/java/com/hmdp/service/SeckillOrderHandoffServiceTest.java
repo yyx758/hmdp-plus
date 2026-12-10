@@ -82,7 +82,7 @@ class SeckillOrderHandoffServiceTest {
         LinkedHashSet<String> members = new LinkedHashSet<>(
                 Arrays.asList("1001|7|0", "1002|8|0"));
         Mockito.when(redisTemplate.execute(
-                Mockito.<RedisScript<Long>>any(), Mockito.anyList(), Mockito.<String[]>any()))
+                Mockito.<RedisScript<Long>>any(), Mockito.anyList(), Mockito.any(String[].class)))
                 .thenReturn(2L);
 
         assertEquals(2L, service.completeBatch(2L, events, members));

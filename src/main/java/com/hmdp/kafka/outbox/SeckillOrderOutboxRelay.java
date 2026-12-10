@@ -23,7 +23,7 @@ import java.util.stream.Collectors;
 
 import org.springframework.kafka.support.SendResult;
 import org.springframework.dao.DeadlockLoserDataAccessException;
-import org.springframework.util.concurrent.ListenableFuture;
+import java.util.concurrent.CompletableFuture;
 
 /**
  * 秒杀订单 Outbox 投递任务。
@@ -189,12 +189,12 @@ public class SeckillOrderOutboxRelay {
 
     private static final class PendingSend {
         private final SeckillOrderOutboxEvent event;
-        private final ListenableFuture<SendResult<String, SeckillOrderMessage>> future;
+        private final CompletableFuture<SendResult<String, SeckillOrderMessage>> future;
         private final Exception immediateFailure;
 
         private PendingSend(
                 SeckillOrderOutboxEvent event,
-                ListenableFuture<SendResult<String, SeckillOrderMessage>> future) {
+                CompletableFuture<SendResult<String, SeckillOrderMessage>> future) {
             this.event = event;
             this.future = future;
             this.immediateFailure = null;

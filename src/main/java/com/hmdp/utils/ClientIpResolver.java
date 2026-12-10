@@ -3,7 +3,7 @@ package com.hmdp.utils;
 import com.hmdp.config.SeckillRateLimitProperties;
 import org.springframework.stereotype.Component;
 
-import javax.servlet.http.HttpServletRequest;
+import jakarta.servlet.http.HttpServletRequest;
 
 @Component
 public class ClientIpResolver {

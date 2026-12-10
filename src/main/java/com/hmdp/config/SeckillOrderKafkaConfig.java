@@ -20,7 +20,7 @@ import org.springframework.kafka.core.DefaultKafkaProducerFactory;
 import org.springframework.kafka.core.KafkaTemplate;
 import org.springframework.kafka.core.ProducerFactory;
 import org.springframework.kafka.listener.ContainerProperties;
-import org.springframework.kafka.listener.RetryingBatchErrorHandler;
+import org.springframework.kafka.listener.DefaultErrorHandler;
 import org.springframework.kafka.support.serializer.JsonDeserializer;
 import org.springframework.util.backoff.FixedBackOff;
 
@@ -95,10 +95,12 @@ public class SeckillOrderKafkaConfig {
                 new ConcurrentKafkaListenerContainerFactory<>();
         factory.setConsumerFactory(consumerFactory);
         factory.setBatchListener(true);
-        RetryingBatchErrorHandler batchErrorHandler = new RetryingBatchErrorHandler(
-                new FixedBackOff(retryBackoff, retryAttempts), recoverer);
+        // Same semantics as the former RetryingBatchErrorHandler: a plain exception from a
+        // batch listener retries the whole batch, then hands every record to the recoverer.
+        DefaultErrorHandler batchErrorHandler = new DefaultErrorHandler(
+                recoverer, new FixedBackOff(retryBackoff, retryAttempts));
         batchErrorHandler.setAckAfterHandle(true);
-        factory.setBatchErrorHandler(batchErrorHandler);
+        factory.setCommonErrorHandler(batchErrorHandler);
         factory.setConcurrency(concurrency);
         factory.getContainerProperties().setAckMode(ContainerProperties.AckMode.MANUAL);
         return factory;

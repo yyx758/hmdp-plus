@@ -9,7 +9,7 @@ import org.mockito.ArgumentCaptor;
 import org.mockito.Mockito;
 import org.redisson.api.RedissonClient;
 import org.springframework.kafka.support.SendResult;
-import org.springframework.util.concurrent.SettableListenableFuture;
+import java.util.concurrent.CompletableFuture;
 
 import java.time.LocalDateTime;
 
@@ -33,10 +33,10 @@ class SeckillVoucherLocalCacheInvalidationOutboxRelayTest {
     @Test
     void marksSentOnlyAfterKafkaAcknowledgment() {
         SeckillVoucherLocalCacheInvalidationOutboxEvent event = event(1L, 0);
-        SettableListenableFuture<SendResult<
+        CompletableFuture<SendResult<
                 String, SeckillVoucherLocalCacheInvalidationMessage>> future =
-                new SettableListenableFuture<>();
-        future.set(null);
+                new CompletableFuture<>();
+        future.complete(null);
         Mockito.when(producer.send(
                 Mockito.any(SeckillVoucherLocalCacheInvalidationMessage.class)))
                 .thenReturn(future);
@@ -55,10 +55,10 @@ class SeckillVoucherLocalCacheInvalidationOutboxRelayTest {
     @Test
     void schedulesRetryWhenKafkaSendFails() {
         SeckillVoucherLocalCacheInvalidationOutboxEvent event = event(2L, 0);
-        SettableListenableFuture<SendResult<
+        CompletableFuture<SendResult<
                 String, SeckillVoucherLocalCacheInvalidationMessage>> future =
-                new SettableListenableFuture<>();
-        future.setException(new IllegalStateException("broker unavailable"));
+                new CompletableFuture<>();
+        future.completeExceptionally(new IllegalStateException("broker unavailable"));
         Mockito.when(producer.send(
                 Mockito.any(SeckillVoucherLocalCacheInvalidationMessage.class)))
                 .thenReturn(future);
@@ -74,10 +74,10 @@ class SeckillVoucherLocalCacheInvalidationOutboxRelayTest {
     @Test
     void exhaustedEventMovesToFailedParkingLot() {
         SeckillVoucherLocalCacheInvalidationOutboxEvent event = event(3L, 2);
-        SettableListenableFuture<SendResult<
+        CompletableFuture<SendResult<
                 String, SeckillVoucherLocalCacheInvalidationMessage>> future =
-                new SettableListenableFuture<>();
-        future.setException(new IllegalStateException("serialization failed"));
+                new CompletableFuture<>();
+        future.completeExceptionally(new IllegalStateException("serialization failed"));
         Mockito.when(producer.send(
                 Mockito.any(SeckillVoucherLocalCacheInvalidationMessage.class)))
                 .thenReturn(future);

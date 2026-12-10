@@ -4,8 +4,8 @@ spring:
   application:
     name: hmdp
   datasource:
-    driver-class-name: com.mysql.jdbc.Driver
-    url: ${SPRING_DATASOURCE_URL:jdbc:mysql://127.0.0.1:3308/hmdp?useSSL=false&serverTimezone=UTC&rewriteBatchedStatements=true&cachePrepStmts=true&prepStmtCacheSize=256&prepStmtCacheSqlLimit=2048}
+    driver-class-name: com.mysql.cj.jdbc.Driver
+    url: ${SPRING_DATASOURCE_URL:jdbc:mysql://127.0.0.1:3308/hmdp?useSSL=false&allowPublicKeyRetrieval=true&serverTimezone=UTC&rewriteBatchedStatements=true&cachePrepStmts=true&prepStmtCacheSize=256&prepStmtCacheSqlLimit=2048}
     username: ${SPRING_DATASOURCE_USERNAME:root}
     password: ${SPRING_DATASOURCE_PASSWORD:123456}
     hikari:
@@ -15,17 +15,18 @@ spring:
       connection-timeout: 3000
       idle-timeout: 600000
       max-lifetime: 1800000
-  redis:
-    host: ${SPRING_REDIS_HOST:127.0.0.1}
-    port: ${SPRING_REDIS_PORT:6380}
-    password: ${SPRING_REDIS_PASSWORD:123456}
-    lettuce:
-      pool:
-        # 主连接池只服务秒杀Lua、状态查询、ACK及普通缓存请求
-        max-active: 32
-        max-idle: 16
-        min-idle: 1
-        time-between-eviction-runs: 10s
+  data:
+    redis:
+      host: ${SPRING_REDIS_HOST:127.0.0.1}
+      port: ${SPRING_REDIS_PORT:6380}
+      password: ${SPRING_REDIS_PASSWORD:123456}
+      lettuce:
+        pool:
+          # 主连接池只服务秒杀Lua、状态查询、ACK及普通缓存请求
+          max-active: 32
+          max-idle: 16
+          min-idle: 1
+          time-between-eviction-runs: 10s
   kafka:
     bootstrap-servers: ${SPRING_KAFKA_BOOTSTRAP_SERVERS:127.0.0.1:9092}
     producer:
@@ -44,8 +45,8 @@ spring:
       auto-offset-reset: earliest
       key-deserializer: org.apache.kafka.common.serialization.StringDeserializer
       value-deserializer: org.springframework.kafka.support.serializer.JsonDeserializer
-      properties:
-        spring.json.trusted.packages: com.hmdp.kafka.message
+      # 不要在这里配置 spring.json.* 属性：各监听工厂都用 setter 配置 JsonDeserializer 实例，
+      # spring-kafka 3.x 禁止两种方式混用，否则启动时报 "configured with property setters ... not both"。
     listener:
       ack-mode: manual_immediate
       missing-topics-fatal: false

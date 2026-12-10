@@ -2,7 +2,9 @@ name: hm-dianping-dev
 
 services:
   mysql:
-    image: docker.1ms.run/library/mysql:5.7
+    # 8.0 默认 caching_sha2_password 认证，JDBC 连接串需带 allowPublicKeyRetrieval=true。
+    # 已有的 5.7 数据卷首次启动会被原地升级为 8.0 格式，之后不能再回退到 5.7。
+    image: docker.1ms.run/library/mysql:8.0
     ports:
       - "3308:3306"
     environment:
@@ -157,7 +159,10 @@ services:
         ipv4_address: 172.30.0.23
 
   kafka:
-    image: docker.1ms.run/apache/kafka:3.7.1
+    # 若 Broker 数据是由旧版本初始化的，换镜像后元数据版本不会自动升级，需执行一次（3.9 的参数是 --metadata）：
+    #   docker compose exec kafka /opt/kafka/bin/kafka-features.sh --bootstrap-server localhost:29092 upgrade --metadata 3.9
+    # 这是将来升级到 4.x 的前提。可用同一脚本的 describe 子命令查看当前 FinalizedVersionLevel。
+    image: docker.1ms.run/apache/kafka:3.9.2
     ports:
       - "9092:9092"
     environment:
@@ -191,7 +196,7 @@ services:
       dockerfile: Dockerfile
     environment:
       SERVER_PORT: "8081"
-      SPRING_DATASOURCE_URL: jdbc:mysql://mysql:3306/hmdp?useSSL=false&serverTimezone=UTC
+      SPRING_DATASOURCE_URL: jdbc:mysql://mysql:3306/hmdp?useSSL=false&allowPublicKeyRetrieval=true&serverTimezone=UTC
       SPRING_DATASOURCE_USERNAME: root
       SPRING_DATASOURCE_PASSWORD: "123456"
       SPRING_PROFILES_ACTIVE: ${HMDP_SPRING_PROFILES_ACTIVE:-redis-sentinel}

@@ -9,7 +9,7 @@ import org.mockito.ArgumentCaptor;
 import org.mockito.Mockito;
 import org.redisson.api.RedissonClient;
 import org.springframework.kafka.support.SendResult;
-import org.springframework.util.concurrent.SettableListenableFuture;
+import java.util.concurrent.CompletableFuture;
 
 import java.time.LocalDateTime;
 
@@ -40,9 +40,9 @@ class ShopCacheInvalidationOutboxRelayTest {
     @Test
     void marksOutboxSentOnlyAfterKafkaAcknowledgment() {
         ShopCacheInvalidationOutboxEvent event = event(1L, 0);
-        SettableListenableFuture<SendResult<String, ShopCacheInvalidationMessage>> future =
-                new SettableListenableFuture<>();
-        future.set(null);
+        CompletableFuture<SendResult<String, ShopCacheInvalidationMessage>> future =
+                new CompletableFuture<>();
+        future.complete(null);
         Mockito.when(producer.send(Mockito.any(ShopCacheInvalidationMessage.class)))
                 .thenReturn(future);
         Mockito.when(mapper.markSent(1L)).thenReturn(1);
@@ -62,9 +62,9 @@ class ShopCacheInvalidationOutboxRelayTest {
     @Test
     void schedulesOutboxRetryWhenKafkaSendFails() {
         ShopCacheInvalidationOutboxEvent event = event(2L, 0);
-        SettableListenableFuture<SendResult<String, ShopCacheInvalidationMessage>> future =
-                new SettableListenableFuture<>();
-        future.setException(new IllegalStateException("broker unavailable"));
+        CompletableFuture<SendResult<String, ShopCacheInvalidationMessage>> future =
+                new CompletableFuture<>();
+        future.completeExceptionally(new IllegalStateException("broker unavailable"));
         Mockito.when(producer.send(Mockito.any(ShopCacheInvalidationMessage.class)))
                 .thenReturn(future);
 
@@ -81,9 +81,9 @@ class ShopCacheInvalidationOutboxRelayTest {
     @Test
     void movesExhaustedOutboxEventToFailedParkingLot() {
         ShopCacheInvalidationOutboxEvent event = event(3L, 2);
-        SettableListenableFuture<SendResult<String, ShopCacheInvalidationMessage>> future =
-                new SettableListenableFuture<>();
-        future.setException(new IllegalStateException("serialization failed"));
+        CompletableFuture<SendResult<String, ShopCacheInvalidationMessage>> future =
+                new CompletableFuture<>();
+        future.completeExceptionally(new IllegalStateException("serialization failed"));
         Mockito.when(producer.send(Mockito.any(ShopCacheInvalidationMessage.class)))
                 .thenReturn(future);
 

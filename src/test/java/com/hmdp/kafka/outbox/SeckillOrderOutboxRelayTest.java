@@ -5,7 +5,7 @@ import com.hmdp.mapper.SeckillOrderOutboxMapper;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import org.mockito.Mockito;
-import org.springframework.util.concurrent.SettableListenableFuture;
+import java.util.concurrent.CompletableFuture;
 import org.springframework.dao.DeadlockLoserDataAccessException;
 
 import java.time.LocalDateTime;
@@ -31,8 +31,8 @@ class SeckillOrderOutboxRelayTest {
 
     @Test
     void sendsWholeBatchBeforeUpdatingSentState() {
-        SettableListenableFuture first = successfulFuture();
-        SettableListenableFuture second = successfulFuture();
+        CompletableFuture first = successfulFuture();
+        CompletableFuture second = successfulFuture();
         Mockito.when(producer.send(any())).thenReturn(first, second);
 
         relay.dispatchBatch(Arrays.asList(event(9L, 1001L), event(10L, 1002L)));
@@ -45,9 +45,9 @@ class SeckillOrderOutboxRelayTest {
 
     @Test
     void updatesSuccessAndFailureSubsetsSeparately() {
-        SettableListenableFuture success = successfulFuture();
-        SettableListenableFuture failure = new SettableListenableFuture();
-        failure.setException(new IllegalStateException("broker unavailable"));
+        CompletableFuture success = successfulFuture();
+        CompletableFuture failure = new CompletableFuture();
+        failure.completeExceptionally(new IllegalStateException("broker unavailable"));
         Mockito.when(producer.send(any())).thenReturn(success, failure);
 
         relay.dispatchBatch(Arrays.asList(event(9L, 1001L), event(10L, 1002L)));
@@ -83,9 +83,9 @@ class SeckillOrderOutboxRelayTest {
                 eq(Collections.singletonList(9L)), any(), any(LocalDateTime.class));
     }
 
-    private SettableListenableFuture successfulFuture() {
-        SettableListenableFuture future = new SettableListenableFuture();
-        future.set(null);
+    private CompletableFuture successfulFuture() {
+        CompletableFuture future = new CompletableFuture();
+        future.complete(null);
         return future;
     }
 

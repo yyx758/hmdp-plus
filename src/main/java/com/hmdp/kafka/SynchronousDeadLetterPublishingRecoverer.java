@@ -15,7 +15,8 @@ import java.util.function.BiFunction;
 /**
  * Waits for the broker acknowledgment when recovering a failed consumer record to the DLT.
  *
- * <p>Spring Kafka 2.5 publishes dead-letter records asynchronously by default. If the consumer
+ * <p>The base recoverer's own wait honours the producer delivery timeout, which can be far
+ * longer than the configured DLT timeout; this override keeps the bounded wait. If the consumer
  * offset were committed before that asynchronous send failed, the invalidation could be lost.
  * Throwing here keeps the source offset uncommitted so the error handler can try recovery again.</p>
  */
@@ -37,7 +38,8 @@ public class SynchronousDeadLetterPublishingRecoverer
 
     @Override
     protected void publish(ProducerRecord<Object, Object> outRecord,
-                           KafkaOperations<Object, Object> kafkaOperations) {
+                           KafkaOperations<Object, Object> kafkaOperations,
+                           ConsumerRecord<?, ?> inRecord) {
         try {
             kafkaOperations.send(outRecord).get(sendTimeoutSeconds, TimeUnit.SECONDS);
         } catch (InterruptedException e) {

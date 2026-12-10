@@ -1,4 +1,4 @@
-FROM docker.1ms.run/library/maven:3.9.9-eclipse-temurin-8 AS build
+FROM docker.1ms.run/library/maven:3.9.9-eclipse-temurin-17 AS build
 
 WORKDIR /workspace
 
@@ -8,7 +8,7 @@ COPY src ./src
 RUN --mount=type=cache,target=/root/.m2 \
     mvn -s /opt/maven-settings.xml -B -DskipTests package
 
-FROM docker.1ms.run/library/eclipse-temurin:8-jre-jammy
+FROM docker.1ms.run/library/eclipse-temurin:17-jre-jammy
 
 WORKDIR /app
 

@@ -31,7 +31,7 @@ class SeckillManualReviewControllerTest {
         ResponseStatusException error = assertThrows(ResponseStatusException.class,
                 () -> controller.retry(1001L, "any", request()));
 
-        assertEquals(HttpStatus.NOT_FOUND, error.getStatus());
+        assertEquals(HttpStatus.NOT_FOUND, error.getStatusCode());
         Mockito.verifyNoInteractions(recoveryService);
     }
 
@@ -45,8 +45,8 @@ class SeckillManualReviewControllerTest {
         ResponseStatusException noLogin = assertThrows(ResponseStatusException.class,
                 () -> controller.retry(1001L, "secret", request()));
 
-        assertEquals(HttpStatus.FORBIDDEN, wrongToken.getStatus());
-        assertEquals(HttpStatus.UNAUTHORIZED, noLogin.getStatus());
+        assertEquals(HttpStatus.FORBIDDEN, wrongToken.getStatusCode());
+        assertEquals(HttpStatus.UNAUTHORIZED, noLogin.getStatusCode());
         Mockito.verifyNoInteractions(recoveryService);
     }
 
