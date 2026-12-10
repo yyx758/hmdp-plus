@@ -311,3 +311,23 @@ public void onMessage(List<ConsumerRecord<String, SeckillOrderMessage>> records,
 
 - [ ] **阶段 3 的压测目标值**：单券落库吞吐要达到多少才算通过？需要先在阶段 2 测出基线。
 - [ ] **MySQL 8.4**：8.0 已于 2026 年 4 月停止官方维护，是否把升级到 8.4 LTS 列入后续计划？
+
+## 附录：分阶段实施细则
+
+本附录把各阶段拆成可交给实现方的步骤。每一步都列出改动点与验收标准；设计依据见正文对应小节。
+
+### 阶段 2：Relay 与基础设施（I1、O1、H1、H2）
+
+分支：从 `feat/seckill-consumer-isolation` 切出 `feat/seckill-relay-infra`。
+
+| 步骤 | 内容 | 验收标准 |
+| --- | --- | --- |
+| 2.1 I1 | `compose.yaml` 的 kafka 服务加 `KAFKA_LOG_DIRS: /var/lib/kafka/data`（5.5 节） | `docker compose config` 通过；重建 kafka 容器后 `kafka-features.sh describe` 显示 `metadata.version` 为 `3.9-IV0`；容器内 `/var/lib/kafka/data` 下有分区目录 |
+| 2.2 O1 | `SeckillOrderOutboxMapper` 新增 `lockDispatchable(limit)`：与 `findDispatchable` 同条件，追加 `FOR UPDATE SKIP LOCKED`。新增一个事务方法（放在独立 bean 中，保证 `@Transactional` 生效），在同一短事务中 `lockDispatchable` + `claimRelayBatch` 后提交，返回已认领的事件。`SeckillOrderOutboxRelay` 改用它；`markSentWithDeadlockRetry` 保留 | 单元测试覆盖认领流程；集成测试（compose MySQL）：两个线程同时认领，各自拿到的 id 集合不相交，且并集等于全部可投递行 |
+| 2.3 H1 注册表 | `RedisConstants` 新增 `SECKILL_ACTIVE_VOUCHERS_KEY = "seckill:active-vouchers"`。`SeckillVoucherRedisSynchronizer` 在 `synchronizeNewVoucher`、`initializeVoucher`、`synchronizeMetadata` 中 `ZADD` voucherId，score = `endTime + 10 分钟`（epoch ms）；`deleteVoucher` 时 `ZREM` | 同步器单元测试断言 ZADD 的 member 与 score |
+| 2.4 H1 Relay 读注册表 | Relay 每轮用 `ZRANGEBYSCORE seckill:active-vouchers <now> +inf` 取券；每 60 s（`voucher-refresh-seconds`）兜底从 MySQL 只加载 `end_time > now − 10 分钟` 的券并 ZADD 回注册表；顺带 `ZREMRANGEBYSCORE -inf <now>` 清理过期成员。不再 `voucherService.list()` 全表加载 | 集成测试“新券可见性”：应用（或 Relay + 同步器）运行中创建新券并立即下单，1 s 内该订单进入 `tb_seckill_order_outbox` |
+| 2.5 H2 按券租约 | 删除全局租约 `SECKILL_ORDER_HANDOFF_RELAY_LEASE_KEY` 的使用；每张券处理前对 `seckill:{<v>}:handoff:lease` 执行“SET NX PX 或同 owner 续期”（复用 `compare_expire.lua`），失败则跳过该券；线程退出时释放本实例持有的全部券租约 | 单元测试：租约被他人持有的券被跳过；两个 Relay 实例并发运行时同一券同一时刻只有一个实例处理 |
+| 2.6 恢复闸门暂停确认 | 处理某券前若恢复闸门存在则跳过该券，并 `SET seckill:{<v>}:relay:paused 1 EX 30`。阶段 2 中恢复闸门仍是现有 key `SECKILL_RECOVERY_KEY + voucherId`（`seckill:recovery:<v>`），阶段 4 统一改名为 `seckill:{<v>}:recovery` | 单元测试：闸门存在时不调用 `findFirst`，且写入 paused key |
+| 2.7 基线压测 | 阶段 2 合入后，用 `load-tests/jmeter` 对单张券压测落库吞吐，结果写入 `load-tests/jmeter/results/stage2-baseline-*.md` | 结果文件包含：库存、并发数、总耗时、落库 TPS、Outbox 最终积压为 0 |
+
+通用要求：保留现有空闲指数退避与失败退避逻辑；不改变 `persistWithIsolation` 的二分隔离；`mvn test` 全部通过。
