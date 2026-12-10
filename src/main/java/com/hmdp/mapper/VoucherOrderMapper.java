@@ -58,6 +58,9 @@ public interface VoucherOrderMapper extends BaseMapper<VoucherOrder> {
             @Param("orderId") Long orderId,
             @Param("userId") Long userId);
 
+    @Select("SELECT COUNT(*) FROM tb_voucher_order WHERE voucher_id = #{voucherId} AND status <> 4")
+    long countActiveOrders(@Param("voucherId") Long voucherId);
+
     @Select("SELECT DISTINCT user_id FROM tb_voucher_order "
             + "WHERE voucher_id = #{voucherId} AND status <> 4")
     List<Long> findActiveUserIds(@Param("voucherId") Long voucherId);

@@ -4,8 +4,9 @@ import com.hmdp.utils.SeckillKeys;
 import com.hmdp.entity.SeckillVoucher;
 import com.hmdp.kafka.outbox.SeckillOrderOutboxEvent;
 import com.hmdp.mapper.SeckillOrderOutboxMapper;
-import com.hmdp.mapper.VoucherOrderMapper;
 import lombok.extern.slf4j.Slf4j;
+import io.micrometer.core.instrument.MeterRegistry;
+import io.micrometer.core.instrument.Counter;
 import org.springframework.beans.factory.annotation.Value;
 import org.springframework.core.io.ClassPathResource;
 import org.springframework.data.redis.core.StringRedisTemplate;
@@ -21,6 +22,7 @@ import java.util.Set;
 import java.util.UUID;
 import java.util.concurrent.TimeUnit;
 
+import static com.hmdp.utils.RedisConstants.SECKILL_ACTIVE_VOUCHERS_KEY;
 import static com.hmdp.utils.RedisConstants.SECKILL_RECONCILIATION_LEADER_KEY;
 /**
  * 仅供人工灾难恢复的 Redis 状态重建工具。
@@ -43,20 +45,25 @@ public class SeckillOrderReconciliationService {
             loadScript("lua/seckill_recovery_renew.lua");
 
     private final ISeckillVoucherService voucherService;
-    private final VoucherOrderMapper voucherOrderMapper;
+    private final SeckillReconciliationSnapshotReader snapshotReader;
     private final SeckillOrderOutboxMapper outboxMapper;
     private final SeckillOrderHandoffService handoffService;
     private final StringRedisTemplate stringRedisTemplate;
     private final long recoveryLeaseSeconds;
     private final long fullReconciliationLeaseSeconds;
     private final int redisUserBatchSize;
+    private final long pauseWaitSeconds;
+    private final Counter aborted;
 
     public SeckillOrderReconciliationService(
             ISeckillVoucherService voucherService,
-            VoucherOrderMapper voucherOrderMapper,
+            SeckillReconciliationSnapshotReader snapshotReader,
             SeckillOrderOutboxMapper outboxMapper,
             SeckillOrderHandoffService handoffService,
             StringRedisTemplate stringRedisTemplate,
+            MeterRegistry meterRegistry,
+            @Value("${hmdp.kafka.seckill-order.reconciliation.pause-wait-seconds:30}")
+            long pauseWaitSeconds,
             @Value("${hmdp.kafka.seckill-order.reconciliation.recovery-lease-seconds:300}")
             long recoveryLeaseSeconds,
             @Value("${hmdp.kafka.seckill-order.reconciliation.full-lease-seconds:3600}")
@@ -64,7 +71,9 @@ public class SeckillOrderReconciliationService {
             @Value("${hmdp.kafka.seckill-order.reconciliation.redis-user-batch-size:500}")
             int redisUserBatchSize) {
         this.voucherService = voucherService;
-        this.voucherOrderMapper = voucherOrderMapper;
+        this.snapshotReader = snapshotReader;
+        this.pauseWaitSeconds = Math.max(0, pauseWaitSeconds);
+        this.aborted = meterRegistry.counter("seckill.reconcile.aborted");
         this.outboxMapper = outboxMapper;
         this.handoffService = handoffService;
         this.stringRedisTemplate = stringRedisTemplate;
@@ -96,25 +105,36 @@ public class SeckillOrderReconciliationService {
             return;
         }
         for (SeckillVoucher voucher : vouchers) {
-            if (voucher.getVoucherId() != null && voucher.getStock() != null) {
-                reconcileVoucher(voucher);
+            if (voucher.getVoucherId() != null) {
+                reconcileVoucher(voucher.getVoucherId());
             }
         }
     }
 
-    public void reconcileVoucher(SeckillVoucher voucher) {
-        Long voucherId = voucher.getVoucherId();
+    public void reconcileVoucher(Long voucherId) {
         String token = UUID.randomUUID().toString();
         String recoveryKey = SeckillKeys.recovery(voucherId);
         String stagingOrderKey = SeckillKeys.buyers(voucherId) + ":rebuild:" + token;
+        stringRedisTemplate.delete(SeckillKeys.relayPaused(voucherId));
         Boolean locked = stringRedisTemplate.opsForValue().setIfAbsent(
                 recoveryKey, token, recoveryLeaseSeconds, TimeUnit.SECONDS);
         if (!Boolean.TRUE.equals(locked)) {
             return;
         }
         try {
-            List<SeckillOrderOutboxEvent> unpersisted =
-                    outboxMapper.findUnpersistedEvents(voucherId);
+            Double activeUntil = stringRedisTemplate.opsForZSet().score(
+                    SECKILL_ACTIVE_VOUCHERS_KEY, voucherId.toString());
+            if (activeUntil == null || activeUntil < System.currentTimeMillis()) {
+                log.debug("Skipping relay pause wait for inactive voucher, voucherId={}, activeUntil={}",
+                        voucherId, activeUntil);
+            } else if (!awaitRelayPause(voucherId)) {
+                stringRedisTemplate.execute(UNLOCK_SCRIPT, Collections.singletonList(recoveryKey), token);
+                aborted.increment();
+                log.error("Seckill reconciliation aborted: relay pause timed out, voucherId={}", voucherId);
+                return;
+            }
+            SeckillReconciliationSnapshotReader.Snapshot snapshot = snapshotReader.read(voucherId);
+            List<SeckillOrderOutboxEvent> unpersisted = snapshot.unpersisted();
             Set<Long> reservedOrderIds = new LinkedHashSet<>();
             Set<Long> purchasedUserIds = new LinkedHashSet<>();
             if (unpersisted != null) {
@@ -123,7 +143,7 @@ public class SeckillOrderReconciliationService {
                     purchasedUserIds.add(event.getUserId());
                 }
             }
-            List<Long> activeUsers = voucherOrderMapper.findActiveUserIds(voucherId);
+            List<Long> activeUsers = snapshot.activeUsers();
             if (activeUsers != null) {
                 purchasedUserIds.addAll(activeUsers);
             }
@@ -131,7 +151,7 @@ public class SeckillOrderReconciliationService {
             int handoffOnlyReservations = mergeHandoffReservations(
                     voucherId, reservedOrderIds, purchasedUserIds);
             int expectedStock = Math.max(0,
-                    voucher.getStock() - reservedOrderIds.size() - handoffOnlyReservations);
+                    snapshot.stock() - reservedOrderIds.size() - handoffOnlyReservations);
 
             renewRecoveryLease(voucherId, token);
             stringRedisTemplate.delete(stagingOrderKey);
@@ -147,7 +167,7 @@ public class SeckillOrderReconciliationService {
                 throw new IllegalStateException("Redis 秒杀投影重建租约已失效，voucherId=" + voucherId);
             }
             log.info("秒杀 Redis 对账完成，voucherId={}，mysqlStock={}，reserved={}，stock={}，users={}",
-                    voucherId, voucher.getStock(),
+                    voucherId, snapshot.stock(),
                     reservedOrderIds.size() + handoffOnlyReservations,
                     expectedStock, purchasedUserIds.size());
         } catch (RuntimeException e) {
@@ -156,6 +176,23 @@ public class SeckillOrderReconciliationService {
                     UNLOCK_SCRIPT, Collections.singletonList(recoveryKey), token);
             throw e;
         }
+    }
+
+    private boolean awaitRelayPause(Long voucherId) {
+        long deadline = System.nanoTime() + TimeUnit.SECONDS.toNanos(pauseWaitSeconds);
+        do {
+            if (Boolean.TRUE.equals(stringRedisTemplate.hasKey(SeckillKeys.relayPaused(voucherId)))) {
+                return true;
+            }
+            long remaining = deadline - System.nanoTime();
+            if (remaining <= 0) return false;
+            try {
+                TimeUnit.NANOSECONDS.sleep(Math.min(remaining, TimeUnit.MILLISECONDS.toNanos(100)));
+            } catch (InterruptedException e) {
+                Thread.currentThread().interrupt();
+                throw new IllegalStateException("Interrupted waiting for relay pause", e);
+            }
+        } while (true);
     }
 
     private void writeUsersInBatches(

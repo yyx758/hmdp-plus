@@ -40,6 +40,22 @@ groups:
 
   - name: hm-dianping-seckill
     rules:
+      - alert: SeckillAuditDeferred
+        expr: max(seckill_audit_deferred) >= 3
+        for: 0m
+        labels: { severity: critical }
+        annotations:
+          summary: "???????????? 3 ?"
+          description: "??????????? Handoff ?????????"
+
+      - alert: SeckillReconcileAborted
+        expr: increase(seckill_reconcile_aborted_total[10m]) > 0
+        for: 0m
+        labels: { severity: critical }
+        annotations:
+          summary: "?????????"
+          description: "?? 10 ??????? Relay ?????????? Relay ???"
+
       - alert: SeckillOutboxBacklog
         expr: max(seckill_outbox_oldest_age_seconds) > 60
         for: 2m

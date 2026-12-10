@@ -140,6 +140,7 @@ hmdp:
         # The former timed Redis stock rebuild is now manual disaster recovery only.
         full-lease-seconds: ${HMDP_SECKILL_ORDER_RECONCILIATION_FULL_LEASE_SECONDS:3600}
         recovery-lease-seconds: ${HMDP_SECKILL_ORDER_RECOVERY_LEASE_SECONDS:300}
+        pause-wait-seconds: ${HMDP_SECKILL_ORDER_RECONCILIATION_PAUSE_WAIT_SECONDS:30}
         redis-user-batch-size: ${HMDP_SECKILL_ORDER_RECONCILIATION_REDIS_USER_BATCH_SIZE:500}
     shop-cache:
       topic: ${HMDP_SHOP_CACHE_INVALIDATION_TOPIC:hmdp.shop.cache-invalidation.v1}

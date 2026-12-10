@@ -3,13 +3,13 @@ package com.hmdp.service;
 import com.hmdp.entity.SeckillVoucher;
 import com.hmdp.kafka.outbox.SeckillOrderOutboxEvent;
 import com.hmdp.mapper.SeckillOrderOutboxMapper;
-import com.hmdp.mapper.VoucherOrderMapper;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import org.mockito.Mockito;
 import org.springframework.data.redis.core.SetOperations;
 import org.springframework.data.redis.core.StringRedisTemplate;
 import org.springframework.data.redis.core.ValueOperations;
+import org.springframework.data.redis.core.ZSetOperations;
 import org.springframework.data.redis.core.script.RedisScript;
 
 import java.util.Arrays;
@@ -20,6 +20,8 @@ import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicReference;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertNotNull;
+import static com.hmdp.utils.RedisConstants.SECKILL_ACTIVE_VOUCHERS_KEY;
 import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.ArgumentMatchers.eq;
 
@@ -27,10 +29,13 @@ class SeckillOrderReconciliationServiceTest {
 
     private ISeckillVoucherService voucherService;
     private SeckillOrderOutboxMapper outboxMapper;
-    private VoucherOrderMapper orderMapper;
+    private SeckillReconciliationSnapshotReader snapshotReader;
+    private io.micrometer.core.instrument.simple.SimpleMeterRegistry registry;
+    private ValueOperations<String, String> values;
     private SeckillOrderHandoffService handoffService;
     private StringRedisTemplate redisTemplate;
     private SetOperations<String, String> setOperations;
+    private ZSetOperations<String, String> zsetOperations;
     private SeckillOrderReconciliationService service;
     private AtomicReference<List<String>> rebuildArguments;
 
@@ -39,19 +44,26 @@ class SeckillOrderReconciliationServiceTest {
     void setUp() {
         voucherService = Mockito.mock(ISeckillVoucherService.class);
         outboxMapper = Mockito.mock(SeckillOrderOutboxMapper.class);
-        orderMapper = Mockito.mock(VoucherOrderMapper.class);
+        snapshotReader = Mockito.mock(SeckillReconciliationSnapshotReader.class);
+        registry = new io.micrometer.core.instrument.simple.SimpleMeterRegistry();
         handoffService = Mockito.mock(SeckillOrderHandoffService.class);
         redisTemplate = Mockito.mock(StringRedisTemplate.class);
-        ValueOperations<String, String> values = Mockito.mock(ValueOperations.class);
+        values = Mockito.mock(ValueOperations.class);
         setOperations = Mockito.mock(SetOperations.class);
+        zsetOperations = Mockito.mock(ZSetOperations.class);
         Mockito.when(redisTemplate.opsForValue()).thenReturn(values);
         Mockito.when(redisTemplate.opsForSet()).thenReturn(setOperations);
+        Mockito.when(redisTemplate.opsForZSet()).thenReturn(zsetOperations);
+        Mockito.when(zsetOperations.score(SECKILL_ACTIVE_VOUCHERS_KEY, "2"))
+                .thenReturn((double) (System.currentTimeMillis() + TimeUnit.HOURS.toMillis(1)));
+        Mockito.when(redisTemplate.hasKey("seckill:{2}:relay:paused")).thenReturn(true);
+        Mockito.when(snapshotReader.read(2L)).thenReturn(new SeckillReconciliationSnapshotReader.Snapshot(10, Collections.emptyList(), Collections.emptyList()));
         Mockito.when(values.setIfAbsent(
                 eq("seckill:{2}:recovery"), any(), eq(30L), eq(TimeUnit.SECONDS)))
                 .thenReturn(true);
         rebuildArguments = new AtomicReference<>();
         Mockito.when(redisTemplate.execute(
-                any(RedisScript.class), Mockito.anyList(), Mockito.any(Object[].class)))
+                any(RedisScript.class), Mockito.anyList(), any(), any()))
                 .thenAnswer(invocation -> {
                     Object[] args = invocation.getArguments();
                     if (((java.util.List<?>) args[1]).size() != 4) return 1L;
@@ -69,16 +81,15 @@ class SeckillOrderReconciliationServiceTest {
                     return 1L;
                 });
         service = new SeckillOrderReconciliationService(
-                voucherService, orderMapper, outboxMapper, handoffService, redisTemplate,
-                30, 3600, 2);
+                voucherService, snapshotReader, outboxMapper, handoffService, redisTemplate, registry,
+                0, 30, 3600, 2);
     }
 
     @Test
     void rebuildsStockAndStagesPurchasedUsersInBoundedBatches() {
-        Mockito.when(outboxMapper.findUnpersistedEvents(2L)).thenReturn(
-                Collections.singletonList(
-                        SeckillOrderOutboxEvent.pending(1001L, 2L, 7L, false)));
-        Mockito.when(orderMapper.findActiveUserIds(2L)).thenReturn(Collections.singletonList(6L));
+        Mockito.when(snapshotReader.read(2L)).thenReturn(new SeckillReconciliationSnapshotReader.Snapshot(
+                10, Collections.singletonList(SeckillOrderOutboxEvent.pending(1001L, 2L, 7L, false)),
+                Collections.singletonList(6L)));
         Mockito.when(handoffService.findAll(2L)).thenReturn(
                 new HashSet<>(Arrays.asList("1001|7|0", "1002|8|0")));
         Mockito.when(handoffService.parse(2L, "1001|7|0")).thenReturn(
@@ -86,7 +97,7 @@ class SeckillOrderReconciliationServiceTest {
         Mockito.when(handoffService.parse(2L, "1002|8|0")).thenReturn(
                 SeckillOrderOutboxEvent.pending(1002L, 2L, 8L, false));
 
-        service.reconcileVoucher(new SeckillVoucher().setVoucherId(2L).setStock(10));
+        service.reconcileVoucher(2L);
 
         List<String> values = rebuildArguments.get();
         assertEquals("seckill:{2}:stock", values.get(0));
@@ -97,8 +108,8 @@ class SeckillOrderReconciliationServiceTest {
         assertEquals("8", values.get(5));
         String stagingKey = values.get(3);
         Mockito.verify(setOperations).add(stagingKey, "__hmdp_rebuild_staging__");
-        Mockito.verify(setOperations, Mockito.times(3)).add(
-                eq(stagingKey), Mockito.any(String[].class));
+        Mockito.verify(setOperations).add(stagingKey, "7", "6");
+        Mockito.verify(setOperations).add(stagingKey, "8");
     }
 
     @Test
@@ -113,8 +124,7 @@ class SeckillOrderReconciliationServiceTest {
 
         service.reconcileAll();
 
-        Mockito.verify(outboxMapper).findUnpersistedEvents(2L);
-        Mockito.verify(orderMapper).findActiveUserIds(2L);
+        Mockito.verify(snapshotReader).read(2L);
     }
 
     @Test
@@ -129,11 +139,61 @@ class SeckillOrderReconciliationServiceTest {
     }
     @Test
     void failedRebuildUnlocksOnlyTheVoucherRecoveryKey() {
-        Mockito.when(outboxMapper.findUnpersistedEvents(2L))
+        Mockito.when(snapshotReader.read(2L))
                 .thenThrow(new IllegalStateException("database unavailable"));
         org.junit.jupiter.api.Assertions.assertThrows(IllegalStateException.class,
-                () -> service.reconcileVoucher(new SeckillVoucher().setVoucherId(2L).setStock(10)));
+                () -> service.reconcileVoucher(2L));
         Mockito.verify(redisTemplate).execute(any(RedisScript.class),
                 eq(Collections.singletonList("seckill:{2}:recovery")), any());
     }
+    @Test
+    void stalePauseIsDeletedBeforeGateAndTimeoutAborts() {
+        Mockito.when(redisTemplate.hasKey("seckill:{2}:relay:paused")).thenReturn(false);
+        service.reconcileVoucher(2L);
+        org.mockito.InOrder order = Mockito.inOrder(redisTemplate, values, zsetOperations);
+        order.verify(redisTemplate).delete("seckill:{2}:relay:paused");
+        order.verify(values).setIfAbsent(eq("seckill:{2}:recovery"), any(), eq(30L), eq(TimeUnit.SECONDS));
+        order.verify(zsetOperations).score(SECKILL_ACTIVE_VOUCHERS_KEY, "2");
+        order.verify(redisTemplate).hasKey("seckill:{2}:relay:paused");
+        Mockito.verify(redisTemplate).execute(any(RedisScript.class),
+                eq(Collections.singletonList("seckill:{2}:recovery")), any());
+        Mockito.verifyNoInteractions(snapshotReader, setOperations);
+        org.junit.jupiter.api.Assertions.assertNull(rebuildArguments.get());
+        assertEquals(1.0, registry.counter("seckill.reconcile.aborted").count());
+    }
+
+    @Test
+    void unregisteredVoucherRebuildsWithoutWaitingForRelay() {
+        Mockito.when(zsetOperations.score(SECKILL_ACTIVE_VOUCHERS_KEY, "2")).thenReturn(null);
+        assertInactiveVoucherRebuilt();
+    }
+
+    @Test
+    void expiredVoucherRebuildsWithoutWaitingForRelay() {
+        Mockito.when(zsetOperations.score(SECKILL_ACTIVE_VOUCHERS_KEY, "2"))
+                .thenReturn((double) (System.currentTimeMillis() - TimeUnit.MINUTES.toMillis(1)));
+        assertInactiveVoucherRebuilt();
+    }
+
+    private void assertInactiveVoucherRebuilt() {
+        service.reconcileVoucher(2L);
+        Mockito.verify(redisTemplate, Mockito.never()).hasKey("seckill:{2}:relay:paused");
+        Mockito.verify(snapshotReader).read(2L);
+        assertNotNull(rebuildArguments.get());
+        assertEquals(0.0, registry.counter("seckill.reconcile.aborted").count());
+    }
+
+    @Test
+    void activeVoucherPollsUntilRelayConfirmsPause() {
+        service = new SeckillOrderReconciliationService(
+                voucherService, snapshotReader, outboxMapper, handoffService, redisTemplate, registry,
+                1, 30, 3600, 2);
+        Mockito.when(redisTemplate.hasKey("seckill:{2}:relay:paused")).thenReturn(false, true);
+        service.reconcileVoucher(2L);
+        Mockito.verify(redisTemplate, Mockito.times(2)).hasKey("seckill:{2}:relay:paused");
+        Mockito.verify(snapshotReader).read(2L);
+        assertNotNull(rebuildArguments.get());
+        assertEquals(0.0, registry.counter("seckill.reconcile.aborted").count());
+    }
+
 }
