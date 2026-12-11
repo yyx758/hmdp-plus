@@ -1,5 +1,5 @@
-# Run with: promtool test rules /rules/hm-dianping.test.yml
-rule_files: [hm-dianping.yml]
+# Run with: promtool test rules /monitoring/rule-tests/hm-dianping.test.yml
+rule_files: [../rules/hm-dianping.yml]
 evaluation_interval: 15s
 tests:
   # SeckillConsumerRetrying: fires

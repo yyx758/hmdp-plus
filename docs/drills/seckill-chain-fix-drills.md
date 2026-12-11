@@ -192,7 +192,7 @@ seckill_accept_replica_unconfirmed_total 1369
 | `SeckillAuditDeferred` | 是 | 是 | 演练 5：凭证滞留，审计连续推迟 |
 | `SeckillReconcileAborted` | 是 | 是 | 演练 5：handoff 租约被假死实例占住，对账等待暂停超时 |
 
-规则单元测试 `docker/monitoring/rules/hm-dianping.test.yml` 为每条告警各写了触发和不触发两类用例，`promtool test rules` 全部通过。做过一次变异检查：把 `SeckillConsumerRetrying` 的阈值改成 500 后，对应用例会失败。
+规则单元测试 `docker/monitoring/rule-tests/hm-dianping.test.yml` 为每条告警各写了触发和不触发两类用例，`promtool test rules` 全部通过。做过一次变异检查：把 `SeckillConsumerRetrying` 的阈值改成 500 后，对应用例会失败。
 
 此外，`KafkaConsumerLagHigh` 原先一直误报。原因是集成测试的消费组在主 topic 上留下了 19 万积压（F2）。删除该消费组后告警恢复正常。
 
