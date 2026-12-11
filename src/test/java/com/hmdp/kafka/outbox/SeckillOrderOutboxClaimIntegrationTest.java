@@ -33,7 +33,8 @@ import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
 @SpringBootTest(classes = SeckillOrderOutboxClaimIntegrationTest.TestConfig.class,
-        webEnvironment = SpringBootTest.WebEnvironment.NONE)
+        webEnvironment = SpringBootTest.WebEnvironment.NONE,
+        properties = "hmdp.seckill.failover.auto-reconcile=false")
 class SeckillOrderOutboxClaimIntegrationTest {
 
     @Configuration(proxyBeanMethods = false)

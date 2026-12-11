@@ -29,7 +29,7 @@ import java.util.stream.Collectors;
 import static com.hmdp.utils.RedisConstants.CACHE_SHOP_KEY;
 import static com.hmdp.utils.RedisConstants.SHOP_GEO_KEY;
 
-@SpringBootTest(properties = "hmdp.kafka.listeners.auto-startup=false")
+@SpringBootTest(properties = {"hmdp.kafka.listeners.auto-startup=false", "hmdp.seckill.failover.auto-reconcile=false"})
 @MockitoBean(types = {SeckillOrderOutboxRelay.class, SeckillOrderHandoffRelay.class, ShopCacheInvalidationOutboxRelay.class, SeckillVoucherLocalCacheInvalidationOutboxRelay.class})
 @DirtiesContext(classMode = DirtiesContext.ClassMode.AFTER_CLASS)
 class HmDianPingApplicationTests {

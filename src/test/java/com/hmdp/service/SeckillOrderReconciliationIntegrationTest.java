@@ -31,7 +31,8 @@ import static org.mockito.Mockito.mock;
 
 /** Requires default Compose MySQL and Redis, without another application relay running. */
 @SpringBootTest(classes = SeckillOrderReconciliationIntegrationTest.Config.class,
-        webEnvironment = SpringBootTest.WebEnvironment.NONE)
+        webEnvironment = SpringBootTest.WebEnvironment.NONE,
+        properties = "hmdp.seckill.failover.auto-reconcile=false")
 class SeckillOrderReconciliationIntegrationTest {
     @Configuration(proxyBeanMethods = false)
     @EnableAutoConfiguration

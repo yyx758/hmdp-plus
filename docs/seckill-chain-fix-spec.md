@@ -277,7 +277,7 @@ public void onMessage(List<ConsumerRecord<String, SeckillOrderMessage>> records,
 | 5 对账与审计（A1、A2） | 已完成，未推送 | `feat/seckill-reconcile-audit` / `075bd40`、`7d5de03` | 245 个测试通过 |
 | 补充修复 F1–F10 | 已完成，未推送 | `feat/seckill-reconcile-audit` / `64a144e`（F1–F5）、`8e30a53`（F6、F7）、后续提交（F8、F9、告警演练）、`753cfa0`（F10） | 254 个测试通过；`promtool check rules`（17 条）与 `promtool test rules` 通过；演练 1/1b/1c/1d/2/3/4/5 通过，8 条新告警全部现场触发；2026-12-11 在最终代码上把全部演练、告警和 1/3 实例压测重跑一遍，全部通过（3 实例 1235 TPS，基线的 2.18 倍），见 [演练报告](drills/seckill-chain-fix-drills.md) |
 | 补充修复 F11、F12 | 已完成，已推送 | `master` / `5538ed9`（F11）、`70cd295`（F12） | 259 个测试中 258 个通过，唯一失败为已知不稳定的 `SeckillOrderOutboxClaimIntegrationTest`（与改动无关，单独重跑 5 次 4 次通过） |
-| 6 库存不足判失败与切换后自动重建（S1、S2） | S1 已完成，未推送；S2 未开始 | `feat/seckill-fail-and-failover-reconcile` | S1：273 个测试全部通过（含库存 1、两单的集成测试与失败订单重复投递测试）；`promtool check rules`（18 条）与 `promtool test rules` 通过 |
+| 6 库存不足判失败与切换后自动重建（S1、S2） | 已完成，未推送 | `feat/seckill-fail-and-failover-reconcile` / `6e6f6f4`（S1）、后续提交（S2） | 286 个测试全部通过；`promtool check rules`（19 条）与 `promtool test rules` 通过；演练 6.9 通过：压测中 kill 主节点后约 6 s 检测到切换、0.6 s 重建完成，1974 单全部落库，`MANUAL_REVIEW` 增量 0，库存一致，见 [演练报告](drills/seckill-chain-fix-drills.md)。该次切换未丢 Redis 写入，S1 判失败路径仅由集成测试覆盖 |
 
 阶段 1 与 Spec 的差异：DLT 工厂配了一个只记日志、打点的恢复器，用于处理容器在调用监听器前抛出的反序列化异常；其他异常仍在原地无限重试，不回流 DLT。
 

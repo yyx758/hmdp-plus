@@ -23,7 +23,8 @@ import java.util.concurrent.*;
 import java.util.function.BooleanSupplier;
 import static org.junit.jupiter.api.Assertions.*;
 
-@SpringBootTest(webEnvironment = SpringBootTest.WebEnvironment.NONE)
+@SpringBootTest(webEnvironment = SpringBootTest.WebEnvironment.NONE,
+        properties = "hmdp.seckill.failover.auto-reconcile=false")
 @MockitoBean(types = {SeckillOrderOutboxRelay.class, SeckillOrderHandoffRelay.class,
         ShopCacheInvalidationOutboxRelay.class, SeckillVoucherLocalCacheInvalidationOutboxRelay.class})
 @DirtiesContext(classMode = DirtiesContext.ClassMode.AFTER_CLASS)

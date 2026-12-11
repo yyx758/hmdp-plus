@@ -132,6 +132,38 @@ seckill_accept_replica_unconfirmed_total 1369
 - 演练 5 的前两次尝试无效，原因在外层包装脚本：全局导出了 `MSYS_NO_PATHCONV=1`，Git Bash 不再转换路径，Windows 版 curl 无法写入 `/tmp` 下的响应文件。这和应用代码无关。修正包装脚本后第三次通过。前两次尝试服务端已建好券 10896892966 和 10896892967，这两张券已在清理时一并删除。
 - 清理：上表所有券以及 10896892966、10896892967 在 MySQL 中的数据和 Redis key 都已删除（共删除 key 38 个、`login:token:drill-*` 5208 个），演练临时目录已删除。另外，阶段 3 压测券 10896892957 在活动券注册表里还有残留成员和 handoff 租约 key，也已一并删除。之后应用恢复为普通配置的单实例，Redis 为 node-1 主、node-2 和 node-3 从，主消费组和 DLT 消费组积压为 0，Prometheus ready。
 
+## 阶段 6 演练：切换后自动重建（2026-12-12）
+
+验证 spec 阶段 6 的 6.9：下单压测中 kill Redis 主节点，S2 检测切换并自动重建进行中的券。应用使用 `scripts/drills/compose.drill.yaml` 覆盖配置，镜像包含 S1（`6e6f6f4`）与 S2（未提交的工作区）。参数与演练 2 相同：2000 用户、20 并发、库存 2000，下单开始 5 s 后 kill 当时的主节点 node-2，30 s 后 start。券 10896892969。
+
+时间线（UTC）：
+
+| 时间 | 事件 |
+| --- | --- |
+| 16:06:20 | 开始下单 |
+| 约 16:06:24 | kill node-2 |
+| 16:06:27–28 | 20 个“服务器异常”（与演练 2 相同，为切主期间登录态读取超时，发生在受理之前） |
+| 16:06:30.133 | `SeckillRedisFailoverWatcher` 检测到 `master_replid` 变化（Sentinel 选出 node-3），活跃券 1 张，kill 后约 6 s |
+| 16:06:30.760 | 对账重建 `COMPLETED`：MySQL 库存 1920，在途预留 0，重建后 Redis 库存 1920、购买人 80，用时约 0.6 s |
+| 16:06:31 | 6 个请求返回“秒杀数据正在恢复，请稍后重试”（重建期间的恢复闸门） |
+| 16:06:50 | start node-2，作为副本重新加入 |
+| 16:09:01 | 最后一个请求 |
+
+```text
+PROCESSING: 1974    服务器异常: 20    秒杀数据正在恢复: 6
+PROCESSING / persisted: 1974   PROCESSING LOST: 0   Only in Redis: 0
+Stock: Redis 26 + active orders 1974 + manual review 0 - initial 2000 = 0
+```
+
+对照 6.9 验收标准：
+
+- 切换后 30 s 内检测并重建 `COMPLETED`：通过（约 6 s 检测，0.6 s 完成）。
+- `seckill_reconcile_failover_total{outcome="completed"}` 加一（0 → 1），`outcome="failed"` 与 `seckill_reconcile_aborted_total` 为 0：通过。
+- 库存一致：Redis 库存 26 = MySQL 库存 26；购买人集合 1974 = 订单数 1974 = 去重用户数 1974；handoff 为空，恢复闸门已解除：通过。
+- 返回 `PROCESSING` 的订单全部 `COMPLETED`（1974），`FAILED` 0，`MANUAL_REVIEW` 增量为 0（演练前后都是 1 条与本次无关的遗留记录）：通过。
+
+说明：这次切换没有丢失 Redis 写入（Only in Redis 0，重建时在途预留为 0），Redis 库存没有虚高，因此 S1 的“库存不足判失败”路径没有被触发，`seckill_order_failed_total` 保持 0。S1 由集成测试 `SeckillOrderInsufficientStockIntegrationTest` 覆盖（库存 1、两单：一单完成、一单失败）。
+
 ## 测试计划逐项追溯
 
 下表把 spec“测试计划与验收标准”中的每个用例对应到具体证据。测试结果先在提交 `9193287` 上取得，又于 2026-12-10 在 `1cfc59f`（工作区干净）上重跑一遍：254 个测试，0 失败、0 错误、0 跳过。`1cfc59f` 之后只改过本报告。

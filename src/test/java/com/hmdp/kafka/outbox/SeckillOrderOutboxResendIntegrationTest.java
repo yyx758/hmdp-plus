@@ -46,7 +46,8 @@ import static org.mockito.Mockito.*;
 /** Requires compose MySQL and Kafka; run without another relay against these test rows. */
 @Tag("integration")
 @SpringBootTest(classes = SeckillOrderOutboxResendIntegrationTest.TestConfig.class,
-        webEnvironment = SpringBootTest.WebEnvironment.NONE)
+        webEnvironment = SpringBootTest.WebEnvironment.NONE,
+        properties = "hmdp.seckill.failover.auto-reconcile=false")
 class SeckillOrderOutboxResendIntegrationTest {
     @Configuration(proxyBeanMethods = false)
     @EnableAutoConfiguration

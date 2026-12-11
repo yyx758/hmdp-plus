@@ -103,6 +103,14 @@ groups:
         annotations:
           summary: "秒杀订单消费 5 分钟内重试超过 50 次（异常 {{ $labels.exception }}），分区可能已停住"
 
+      - alert: SeckillFailoverReconcileFailed
+        expr: increase(seckill_reconcile_failover_total{outcome="failed"}[10m]) > 0
+        for: 0m
+        labels: { severity: critical }
+        annotations:
+          summary: "Redis 主从切换后自动重建失败"
+          description: "Redis 主从切换后自动重建失败，请对失败的券人工调用对账接口"
+
       - alert: SeckillOrderFailedAtPersist
         expr: increase(seckill_order_failed_total{reason="insufficient_stock"}[10m]) > 0
         for: 0m

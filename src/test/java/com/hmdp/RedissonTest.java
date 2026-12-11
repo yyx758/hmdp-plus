@@ -17,7 +17,7 @@ import jakarta.annotation.Resource;
 import java.util.concurrent.TimeUnit;
 
 @Slf4j
-@SpringBootTest(properties = "hmdp.kafka.listeners.auto-startup=false")
+@SpringBootTest(properties = {"hmdp.kafka.listeners.auto-startup=false", "hmdp.seckill.failover.auto-reconcile=false"})
 @MockitoBean(types = {SeckillOrderOutboxRelay.class, SeckillOrderHandoffRelay.class, ShopCacheInvalidationOutboxRelay.class, SeckillVoucherLocalCacheInvalidationOutboxRelay.class})
 @DirtiesContext(classMode = DirtiesContext.ClassMode.AFTER_CLASS)
 class RedissonTest {

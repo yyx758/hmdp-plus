@@ -183,6 +183,9 @@ hmdp:
         initial-backoff-seconds: ${HMDP_SECKILL_VOUCHER_CACHE_OUTBOX_INITIAL_BACKOFF_SECONDS:1}
         max-backoff-seconds: ${HMDP_SECKILL_VOUCHER_CACHE_OUTBOX_MAX_BACKOFF_SECONDS:300}
   seckill:
+    failover:
+      auto-reconcile: ${HMDP_SECKILL_FAILOVER_AUTO_RECONCILE:true}
+      check-delay-ms: ${HMDP_SECKILL_FAILOVER_CHECK_DELAY_MS:5000}
     key-migration:
       mode: ${HMDP_SECKILL_KEY_MIGRATION_MODE:forward}
     accept:

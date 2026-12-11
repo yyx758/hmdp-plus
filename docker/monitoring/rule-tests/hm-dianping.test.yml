@@ -237,3 +237,29 @@ tests:
     - eval_time: 5m
       alertname: SeckillOrderFailedAtPersist
       exp_alerts: []
+
+  # SeckillFailoverReconcileFailed: fires
+  - interval: 15s
+    input_series:
+    - series: seckill_reconcile_failover_total{outcome="failed"}
+      values: 0+1x48
+    alert_rule_test:
+    - eval_time: 5m
+      alertname: SeckillFailoverReconcileFailed
+      exp_alerts:
+      - exp_labels:
+          outcome: failed
+          severity: critical
+        exp_annotations:
+          summary: Redis 主从切换后自动重建失败
+          description: Redis 主从切换后自动重建失败，请对失败的券人工调用对账接口
+
+  # SeckillFailoverReconcileFailed: no increase
+  - interval: 15s
+    input_series:
+    - series: seckill_reconcile_failover_total{outcome="failed"}
+      values: 0+0x48
+    alert_rule_test:
+    - eval_time: 5m
+      alertname: SeckillFailoverReconcileFailed
+      exp_alerts: []

@@ -38,6 +38,8 @@ public class RedisConstants {
     public static final String LEGACY_SECKILL_ORDER_HANDOFF_QUARANTINE_KEY =
             "seckill:order:handoff:quarantine";
     public static final String SECKILL_ACTIVE_VOUCHERS_KEY = "seckill:active-vouchers";
+    public static final String SECKILL_REDIS_MASTER_REPLID_KEY = "seckill:redis:master-replid";
+    public static final String SECKILL_REDIS_FAILOVER_RECONCILE_KEY = "seckill:redis:failover-reconcile:";
     public static final String LEGACY_SECKILL_RECOVERY_KEY = "seckill:recovery:";
     public static final String SECKILL_RECONCILIATION_LEADER_KEY =
             "seckill:reconciliation:leader";
