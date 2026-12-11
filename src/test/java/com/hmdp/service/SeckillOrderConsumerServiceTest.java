@@ -62,6 +62,18 @@ class SeckillOrderConsumerServiceTest {
                 java.util.Collections.singletonList(1001L));
     }
 
+    @Test
+    void excludesFailedOrdersFromPersistenceCompletionAndResults() {
+        Mockito.when(outboxMapper.findFailedOrderIds(Mockito.anyList()))
+                .thenReturn(java.util.Collections.singletonList(1001L));
+        List<VoucherOrder> result = service.createOrders(Arrays.asList(
+                message(11L, 1001L, 2L, 7L), message(12L, 1002L, 2L, 8L)));
+        assertEquals(1, result.size());
+        assertEquals(1002L, result.get(0).getId());
+        Mockito.verify(persistenceService).createVoucherOrders(result);
+        Mockito.verify(outboxMapper).markCompletedBatchByIds(java.util.Collections.singletonList(12L));
+    }
+
     private SeckillOrderMessage message(
             Long outboxId, long orderId, long voucherId, long userId) {
         return new SeckillOrderMessage(

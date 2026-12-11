@@ -191,7 +191,8 @@ public class VoucherOrderServiceImpl
                 if (!userId.equals(outbox.getUserId()) || (voucherId != null && !voucherId.equals(outbox.getVoucherId())))
                     return Result.fail("订单处理结果不存在");
                 SeckillOrderStatus state = SeckillOrderOutboxEvent.STATUS_MANUAL_REVIEW.equals(outbox.getStatus())
-                        ? SeckillOrderStatus.MANUAL_REVIEW : SeckillOrderStatus.PROCESSING;
+                        ? SeckillOrderStatus.MANUAL_REVIEW : SeckillOrderOutboxEvent.STATUS_FAILED.equals(outbox.getStatus())
+                        ? SeckillOrderStatus.FAILED : SeckillOrderStatus.PROCESSING;
                 return Result.ok(status(orderId, outbox.getVoucherId(), state,
                         state == SeckillOrderStatus.PROCESSING ? "订单正在排队处理中" : statusMessage(state)));
             }
@@ -220,6 +221,9 @@ public class VoucherOrderServiceImpl
                     if (parts.length >= 4 && "CANCELLED".equals(parts[3])) {
                         state = SeckillOrderStatus.CANCELLED;
                     }
+                    if (parts.length >= 4 && "FAILED".equals(parts[3])) {
+                        state = SeckillOrderStatus.FAILED;
+                    }
                     return Result.ok(status(orderId, voucherId, state, statusMessage(state)));
                 }
             } catch (RuntimeException e) {
@@ -237,6 +241,7 @@ public class VoucherOrderServiceImpl
 
     private String statusMessage(SeckillOrderStatus status) {
         switch (status) {
+            case FAILED: return "库存不足，抢券失败";
             case SUCCESS: return "订单创建成功";
             case CANCELLED: return "订单已取消";
             case MANUAL_REVIEW: return "订单处理异常，已进入人工核对";

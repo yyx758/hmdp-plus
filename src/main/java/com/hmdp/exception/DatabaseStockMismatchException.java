@@ -1,8 +1,9 @@
 package com.hmdp.exception;
 
 /**
- * Redis已经完成库存预扣，但数据库库存无法按批次扣减。
- * 这属于整批一致性异常，继续拆小批次只会制造部分成功，必须保留Pending等待恢复或补偿。
+ * MySQL stock could not be decremented. Batch processing falls back to individual
+ * transactions; a fresh read confirms an existing voucher with no stock before the
+ * affected order is automatically failed. Other mismatches retain the DLT path.
  */
 public class DatabaseStockMismatchException extends IllegalStateException {
 

@@ -213,3 +213,27 @@ tests:
       alertname: SeckillReconcileAborted
       exp_alerts: []
 
+
+  - interval: 15s
+    input_series:
+    - series: seckill_order_failed_total{reason="insufficient_stock"}
+      values: 0+1x48
+    alert_rule_test:
+    - eval_time: 5m
+      alertname: SeckillOrderFailedAtPersist
+      exp_alerts:
+      - exp_labels:
+          reason: insufficient_stock
+          severity: warning
+        exp_annotations:
+          summary: 秒杀订单因库存不足自动判失败
+          description: Redis 库存曾经虚高；若刚发生主从切换，请确认切换后重建已完成；若没有切换，请排查 bug 或人工改数。用户已自动处理，无需人工补偿。
+
+  - interval: 15s
+    input_series:
+    - series: seckill_order_failed_total{reason="insufficient_stock"}
+      values: 0+0x48
+    alert_rule_test:
+    - eval_time: 5m
+      alertname: SeckillOrderFailedAtPersist
+      exp_alerts: []

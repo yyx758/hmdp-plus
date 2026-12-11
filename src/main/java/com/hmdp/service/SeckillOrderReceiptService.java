@@ -23,6 +23,7 @@ import java.util.concurrent.TimeUnit;
 public class SeckillOrderReceiptService {
 
     private static final DefaultRedisScript<Long> TERMINAL_SCRIPT = loadTerminalScript();
+    private static final DefaultRedisScript<Long> FAILED_SCRIPT = loadScript("lua/seckill_receipt_failed.lua");
     private static final DefaultRedisScript<Long> CLEANUP_SCRIPT = loadScript(
             "lua/seckill_receipt_cleanup.lua");
     private final StringRedisTemplate redisTemplate;
@@ -44,6 +45,25 @@ public class SeckillOrderReceiptService {
 
     public void markCancelled(VoucherOrder order) {
         markTerminal(order, "CANCELLED");
+    }
+
+    public void markFailed(VoucherOrder order) {
+        if (order == null || order.getId() == null || order.getUserId() == null
+                || order.getVoucherId() == null) {
+            throw new IllegalArgumentException("Incomplete acceptance receipt identity");
+        }
+        Long result = redisTemplate.execute(FAILED_SCRIPT,
+                Arrays.asList(SeckillKeys.accepted(order.getVoucherId()),
+                        SeckillKeys.acceptedExpire(order.getVoucherId()),
+                        SeckillKeys.acceptedUser(order.getVoucherId()),
+                        SeckillKeys.acceptedAudit(order.getVoucherId()),
+                        SeckillKeys.buyers(order.getVoucherId())),
+                order.getId().toString(), order.getUserId().toString(),
+                order.getVoucherId().toString(),
+                String.valueOf(System.currentTimeMillis() + retentionMillis));
+        if (Long.valueOf(-1L).equals(result)) {
+            throw new IllegalStateException("Acceptance receipt identity conflict, orderId=" + order.getId());
+        }
     }
 
     private void markTerminal(VoucherOrder order, String status) {

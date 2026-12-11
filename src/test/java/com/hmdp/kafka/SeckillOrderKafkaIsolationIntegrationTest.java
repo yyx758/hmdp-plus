@@ -314,6 +314,11 @@ class SeckillOrderKafkaIsolationIntegrationTest {
         }
 
         @Bean
+        com.hmdp.service.SeckillOrderFailureService failureService() {
+            return Mockito.mock(com.hmdp.service.SeckillOrderFailureService.class);
+        }
+
+        @Bean
         SeckillOrderReceiptService receiptService() {
             return Mockito.mock(SeckillOrderReceiptService.class);
         }

@@ -189,6 +189,8 @@ public void onMessage(List<ConsumerRecord<String, SeckillOrderMessage>> records,
 
 入参不再接收外部传入的 `SeckillVoucher` 对象，统一在步骤 3 的事务内读取，消除快照过期问题。
 
+触发方式：人工调用运维接口；阶段 6 起，Redis 主从切换后由 S2 对进行中的券自动触发，见 6.2 节。
+
 ### 5.3 库存审计（A2）
 
 - 改为按券判断是否推迟：只检查本券的 `seckill:{<v>}:accepted:audit` 和 `seckill:{<v>}:handoff`，其他券的卡单不再影响本券。
@@ -207,6 +209,59 @@ public void onMessage(List<ConsumerRecord<String, SeckillOrderMessage>> records,
 - 切换后 Broker 以空数据启动一次，等同于本次升级时的状态；未完成的订单由 Outbox 重投补齐。
 - 切换后执行 `kafka-features.sh describe`，确认 `metadata.version` 为 `3.9-IV0`。
 
+## 目标设计四：库存不足判失败与 Redis 切换后自动重建（S1、S2）
+
+背景：MySQL 为单机且 `innodb_flush_log_at_trx_commit=1`、`sync_binlog=1`，已提交的 Outbox 不会丢。Redis 与 MySQL 之间唯一已知的不一致成因是 Redis 主从切换：订单已被 Handoff Relay 搬进 Outbox，但这次 Lua 写入没有到达被提升的副本，新主节点上库存**虚高**、购买人集合缺这个用户。此时以 MySQL 为准重建 Redis 即可，不需要人工；虚高库存在重建前被多卖出去的订单，落库时 MySQL 条件扣减失败，按“抢券失败”处理即可。“受理中”只表示已排队，不是抢购成功的承诺。
+
+现状：单条扣减失败抛 `DatabaseStockMismatchException`（不可重试）→ DLT → `MANUAL_REVIEW`，等人处理；对账重建只有人工入口。批量扣减失败已有逐条降级（`SeckillOrderKafkaConsumer.persistOneByOne`，每条独立事务），库存剩 99、批内 100 单时，前 99 单照常成功，只有第 100 单失败，**批量扣减本身不需要改**。
+
+### 6.1 库存不足自动判失败（S1）
+
+**判定条件**：只在逐条降级路径（单条事务）中，`createOrder` 因 `DatabaseStockMismatchException` 回滚后，用新的只读查询确认 `tb_seckill_voucher` 中该券的行**存在**且 `stock < 1`，才判失败。券行不存在等其他情况保持现有行为（抛出 → DLT → `MANUAL_REVIEW`）。
+
+**判失败**（新服务，如 `SeckillOrderFailureService.failForInsufficientStock(message)`，独立事务）：
+
+1. 订单表中已有该 orderId → 不判失败，按已落库处理（返回“已创建”，交由现有后处理）。
+2. `UPDATE tb_seckill_order_outbox SET status = 'FAILED', completed_time = NOW()`，原因字段沿用 `markManualReview` 使用的字段，值为 `INSUFFICIENT_STOCK`；条件 `order_id = ? AND status IN ('PENDING', 'SENT')`。影响 0 行时：已是 `FAILED` 视为幂等成功；是 `COMPLETED` 或 `MANUAL_REVIEW` 则抛 `IllegalStateException`（不可重试，走现有 DLT 路径）。`status` 列为 `varchar(32)`，不需要迁移。
+3. 计数 `seckill.order.failed{reason="insufficient_stock"}` 加一（启动时以 0 预注册，避免 F5 的首次增长不可见问题），WARN 日志带 orderId、userId、voucherId、MySQL 库存。
+
+`persistOneByOne` 对判失败的消息**不抛异常**，继续处理后面的消息；整批照常 ack。失败订单与成功订单一样，在 ack 之后做 Redis 后处理（见下）。
+
+**Redis 后处理**（`SeckillOrderReceiptService.markFailed`，尽力而为，失败只打 ERROR，由受理审计补齐）：新 Lua 原子执行：
+
+- 受理凭证存在、userId 和 voucherId 一致、当前状态为 `PROCESSING` 时：改为 `FAILED`，`ZADD` 过期 ZSet，`ZREM` 审计 ZSet。凭证已是 `SUCCESS` 或 `CANCELLED` 时不覆盖，返回 0。归属不一致返回 -1（与 `seckill_receipt_terminal.lua` 一致）。
+- 用户受理索引指向本 orderId 时 `HDEL`；同时从购买人集合 `SREM` 该用户，使其可以重新参加（例如之后有人取消、库存释放）。
+- **不得**增加 Redis 库存：这件库存本来就是虚高出来的。
+
+**重复投递保护**：已判 `FAILED` 的订单若再次被投递（例如判失败前已在途的重复消息），不得再落库。`SeckillOrderConsumerService.createOrders` 在插入前用一条查询（`SELECT order_id … WHERE order_id IN (…) AND status = 'FAILED'`）找出本批中已失败的订单，从插入和标记完成中排除。同一 orderId 的消息按 key 进入同一分区、由同一线程串行处理，判失败与重复消息之间没有并发竞态，普通查询即可。
+
+**配套改动**：
+
+- 状态查询：MySQL 无订单、Outbox 为 `FAILED` → 返回 `FAILED`，提示“库存不足，抢券失败”；MySQL 不可用时凭证为 `FAILED` → 同样返回 `FAILED`。
+- 受理审计：MySQL 无订单且 Outbox 为 `FAILED` → 调用 `markFailed` 收尾，不打 ERROR。
+- 对账重建、积压指标：`FAILED` 不在 `findUnpersistedEvents`（`PENDING/SENT/MANUAL_REVIEW`）与 `OutboxBacklogMetrics` 的状态列表中，行为不变；补测试固定这一点。
+- `DatabaseStockMismatchException` 的注释（“必须保留 Pending 等待恢复或补偿”）改为说明新语义。人工审核接口仍然不判 `FAILED`，S1 是唯一的自动失败路径。
+
+**告警** `SeckillOrderFailedAtPersist`：`increase(seckill_order_failed_total{reason="insufficient_stock"}[10m]) > 0`，warning。说明 Redis 库存曾经虚高：若刚发生主从切换，确认 S2 已完成重建；若没有切换，说明存在 bug 或人工改数，需要排查根因。用户侧已自动处理，不需要人工补偿。
+
+### 6.2 Redis 主从切换后自动重建（S2）
+
+目标：切换后立即以 MySQL 为准重建所有进行中的券，尽早收回虚高库存，而不是等每天 4 次的库存审计。重建前已被多卖的订单由 S1 兜底。
+
+**检测方式**：轮询主节点的 `master_replid`，不订阅 Sentinel 的 `+switch-master`。原因：pub/sub 消息不持久，应用与 Sentinel 断连期间的事件会丢失；轮询用应用现有的主节点连接（未配置 `ReadFrom`，读写都走主节点），不需要额外的 Sentinel 连接与凭据。副本被提升时会生成新的 `master_replid`。
+
+**流程**（新组件，如 `SeckillRedisFailoverWatcher`，每个实例都运行）：
+
+1. 每 5 s（`hmdp.seckill.failover.check-delay-ms`，默认 5000；开关 `hmdp.seckill.failover.auto-reconcile`，默认 true）执行 `INFO replication`。`role` 不是 `master`（连接尚未切到新主）时跳过本轮。
+2. 读取 `seckill:redis:master-replid`。与当前 `master_replid` 相同则结束。key 不存在也视为变化（新主节点上该 key 丢失本身说明发生过数据丢失；首次上线时会对进行中的券执行一次重建，结果无害）。
+3. `SET seckill:redis:failover-reconcile:<master_replid> <实例 token> NX EX 600`。抢不到说明其他实例在处理，结束。
+4. 取活跃券注册表 `seckill:active-vouchers` 中 score ≥ 当前时间的券，逐张调用 `reconcileVoucher`。`COMPLETED`、`ALREADY_RUNNING` 视为成功；`ABORTED` 或异常每张最多重试 6 次、间隔 10 s（切换后副本重新挂上之前，`min-replicas-to-write` 会拒写）。仍失败的券打 ERROR，计数 `seckill.reconcile.failover{outcome="failed"}`。
+5. 全部处理完后 `SET seckill:redis:master-replid <master_replid>`（无过期），计数 `seckill.reconcile.failover{outcome="completed"}` 加一（按一次切换计）。写入失败时不处理，锁过期（10 分钟）后由下一轮重新执行。
+
+两个 outcome 启动时以 0 预注册。告警 `SeckillFailoverReconcileFailed`：`increase(seckill_reconcile_failover_total{outcome="failed"}[10m]) > 0`，critical，提示对失败的券人工执行对账接口。
+
+**不变的部分**：对账重建的步骤、闸门、租约、`seckill_rebuild.lua` 不变；人工对账接口保留；库存审计仍只读报警。
+
 ## 发布与迁移顺序
 
 修复分 5 个阶段、5 个 PR 依次合并，每个阶段过了验收关口才进入下一阶段。顺序按“风险最低、收益最高的先做”排列：阶段 1 只改消费端，不涉及数据；阶段 4 涉及 Redis key 迁移，需要在没有进行中的活动时发布；阶段 5 依赖阶段 4 的新 key 布局。
@@ -221,6 +276,8 @@ public void onMessage(List<ConsumerRecord<String, SeckillOrderMessage>> records,
 | 4 Redis key 与受理持久性（R1–R3） | 已完成，未推送 | `feat/seckill-redis-durability` / `a2c1c6a`（4A）、`d0f31c5`（4B）、`5401a0e`（4C） | 240 个测试通过；dev Redis 已实际迁移（标记为 1，无旧 key 残留）；三节点 `min-replicas-to-write` 为 1；演练 2、3 通过 |
 | 5 对账与审计（A1、A2） | 已完成，未推送 | `feat/seckill-reconcile-audit` / `075bd40`、`7d5de03` | 245 个测试通过 |
 | 补充修复 F1–F10 | 已完成，未推送 | `feat/seckill-reconcile-audit` / `64a144e`（F1–F5）、`8e30a53`（F6、F7）、后续提交（F8、F9、告警演练）、`753cfa0`（F10） | 254 个测试通过；`promtool check rules`（17 条）与 `promtool test rules` 通过；演练 1/1b/1c/1d/2/3/4/5 通过，8 条新告警全部现场触发；2026-12-11 在最终代码上把全部演练、告警和 1/3 实例压测重跑一遍，全部通过（3 实例 1235 TPS，基线的 2.18 倍），见 [演练报告](drills/seckill-chain-fix-drills.md) |
+| 补充修复 F11、F12 | 已完成，已推送 | `master` / `5538ed9`（F11）、`70cd295`（F12） | 259 个测试中 258 个通过，唯一失败为已知不稳定的 `SeckillOrderOutboxClaimIntegrationTest`（与改动无关，单独重跑 5 次 4 次通过） |
+| 6 库存不足判失败与切换后自动重建（S1、S2） | S1 已完成，未推送；S2 未开始 | `feat/seckill-fail-and-failover-reconcile` | S1：273 个测试全部通过（含库存 1、两单的集成测试与失败订单重复投递测试）；`promtool check rules`（18 条）与 `promtool test rules` 通过 |
 
 阶段 1 与 Spec 的差异：DLT 工厂配了一个只记日志、打点的恢复器，用于处理容器在调用监听器前抛出的反序列化异常；其他异常仍在原地无限重试，不回流 DLT。
 
@@ -241,6 +298,7 @@ public void onMessage(List<ConsumerRecord<String, SeckillOrderMessage>> records,
 | 3 扩展性 | K5、K6 | 新旧 key 的消息混在同一 topic 中，落库幂等且不依赖顺序 | 回退代码；分区数只能增不能减，保留 12 个分区 |
 | 4 Redis key 与受理持久性 | R1、R2、R3 | 迁移期间对每张券设置恢复闸门，下单返回“正在恢复”；状态查询 7 天内兼容旧的全局受理 Hash | 迁移工具支持反向 `RENAME`；`min-replicas-to-write` 可在线用 `CONFIG SET` 关闭 |
 | 5 对账与审计 | A1、A2 | 对账为人工触发；审计只读 | 回退代码即可 |
+| 6 判失败与切换后重建 | S1、S2 | `FAILED` 为新的 Outbox 状态值，旧代码的认领与积压查询都按状态白名单过滤，不会误处理 | 回退代码；已有 `FAILED` 记录保持终态，旧版本状态查询会把它显示为“处理中”，可接受 |
 
 阶段 4 的发布步骤：
 
@@ -293,6 +351,8 @@ public void onMessage(List<ConsumerRecord<String, SeckillOrderMessage>> records,
 | `seckill.accept.replica_unconfirmed` | Counter | — | 1 分钟内占下单成功数的 1% 以上：Redis 复制异常 |
 | `seckill.outbox.resend_suppressed` | Counter | — | 10 分钟内持续增长：消费积压长期超过阈值 |
 | `seckill.audit.deferred` | Gauge | `voucherId` | 任一券连续 3 次被推迟 |
+| `seckill.order.failed`（阶段 6） | Counter | `reason`（`insufficient_stock`） | 10 分钟内有增长：Redis 库存曾经虚高，订单已自动判失败（`SeckillOrderFailedAtPersist`，warning） |
+| `seckill.reconcile.failover`（阶段 6） | Counter | `outcome`（`completed` / `failed`） | `failed` 10 分钟内有增长：切换后自动重建失败（`SeckillFailoverReconcileFailed`，critical） |
 
 ### 风险
 
@@ -311,6 +371,8 @@ public void onMessage(List<ConsumerRecord<String, SeckillOrderMessage>> records,
 - **阶段 3 的压测目标值**（2026-12-10 确定）：3 实例落库吞吐至少达到单实例基线的 2 倍，即 1130 TPS 以上（基线 565 TPS）。实测 1220 TPS（2.16 倍），达标。以后压测回退到 2 倍以下即视为不通过。
 - **MySQL 8.4**（2026-12-10 确定）：不升级，继续使用 8.0.46，不列入后续计划。
 - **JDBC socket 超时**（2026-12-10 确定）：不配置 `socketTimeout`，保持现状。数据库假死（`pause`）时消费者调用会挂起而不是重试，这一点已知并被接受；连接拒绝类中断（`stop`）仍按重试路径处理，并由 `SeckillConsumerRetrying` 告警。
+- **“受理中”的语义**（2026-12-11 确定）：只表示已排队，不是抢购成功的承诺。落库时 MySQL 库存不足的订单自动判为“抢券失败”，移出购买人集合，不转人工、不做补偿，实现见 6.1 节。
+- **对账重建的触发**（2026-12-11 确定）：Redis 主从切换后对进行中的券自动重建，见 6.2 节；人工接口保留。库存审计仍只读报警，本次不做自动修复。
 
 ### 待决策问题
 
@@ -420,6 +482,22 @@ public void onMessage(List<ConsumerRecord<String, SeckillOrderMessage>> records,
 | 5.2 A2 推迟 | `SeckillInventoryAuditService.auditVoucher` 只看本券的 `accepted:audit` 与 `handoff`；连续被推迟次数按券记在内存，达到 3 次打 ERROR；Gauge `seckill.audit.deferred{voucherId}` 暴露当前连续推迟次数，审计成功后归零 | 单元测试“审计隔离”：A 券有卡单时 B 券照常审计；A 券第 3 次推迟时 ERROR 且 gauge = 3 |
 | 5.3 A2 比较 | 购买集合先比 `SCARD` 与 MySQL 有效订单数；不一致时 `SSCAN COUNT 500` 分批找差异，不再 `SMEMBERS` | 单元测试：数量一致时不调用 SSCAN；不一致时找出差异 |
 | 5.4 告警 | 规则文件新增 `SeckillAuditDeferred`：`max(seckill_audit_deferred) >= 3` | `promtool check rules` 通过 |
+
+### 阶段 6：库存不足判失败与切换后自动重建（S1、S2）
+
+分支：从 `master` 切出 `feat/seckill-fail-and-failover-reconcile`。S1 与 S2 可分两次提交，S1 先做。
+
+| 步骤 | 内容 | 验收标准 |
+| --- | --- | --- |
+| 6.1 S1 判失败 | 按 6.1 节实现判定条件、`failForInsufficientStock`、`persistOneByOne` 不抛异常继续处理、`seckill.order.failed{reason}` 预注册 | 单元测试：① 券行存在且库存为 0 → Outbox 为 `FAILED`，不抛 `BatchListenerFailedException`，后续消息照常落库，整批 ack；② 券行不存在 → 保持原行为（抛出，下标正确）；③ Outbox 已是 `COMPLETED` / `MANUAL_REVIEW` → 抛 `IllegalStateException`；④ 订单已存在 → 不判失败；⑤ 计数器启动即为 0 |
+| 6.2 S1 Redis | 新 Lua 与 `markFailed`，按 6.1 节规则改凭证、索引、购买人集合，不动库存 | 嵌入式或 compose Redis 测试：`PROCESSING` → `FAILED`，审计 ZSet 移除、过期 ZSet 写入、用户索引删除、购买人移除，库存不变；`SUCCESS` / `CANCELLED` 不被覆盖；归属不一致返回 -1 |
+| 6.3 S1 重复保护 | `createOrders` 插入前排除本批中已 `FAILED` 的订单 | 单元测试：批内含已失败订单时不插入、不标记完成，其余订单正常；集成测试见 6.6 |
+| 6.4 S1 配套 | 状态查询、受理审计、`DatabaseStockMismatchException` 注释按 6.1 节修改 | 单元测试：Outbox `FAILED` 与凭证 `FAILED` 两条路径都返回 `FAILED`；审计遇到 `FAILED` 调 `markFailed` 且不打 ERROR；对账快照不把 `FAILED` 计为未落库；积压指标不含 `FAILED` |
+| 6.5 S2 | 按 6.2 节实现 `SeckillRedisFailoverWatcher`、两个计数器 | 单元测试：replid 不变 → 不重建；变化或 key 缺失 → 抢锁后只重建活跃券，完成后写入新 replid；抢锁失败 → 不重建；`role` 非 master → 跳过；`ABORTED` 重试 6 次后记 `failed` 且仍写入 replid；开关关闭 → 不运行 |
+| 6.6 集成 | compose MySQL + Redis + Kafka | 券库存 1、两个订单（模拟 Redis 虚高）→ 一单 `COMPLETED`、一单 `FAILED`，`MANUAL_REVIEW` 与 DLT 增量为 0；失败订单的重复消息再投递一次 → 订单数仍为 1 |
+| 6.7 告警 | 规则文件新增 `SeckillOrderFailedAtPersist`、`SeckillFailoverReconcileFailed`，规则测试同步补用例 | `promtool check rules`（19 条）与 `test rules` 通过；中文注释无乱码（UTF-8，无 BOM） |
+| 6.8 全量 | 停掉 dev 应用后跑全量测试 | 全部通过（已知不稳定的 `SeckillOrderOutboxClaimIntegrationTest` 若失败，单独重跑通过即可） |
+| 6.9 演练 | 重跑演练 2（下单压测中 kill Redis 主节点） | 切换后 30 s 内日志出现切换检测与活跃券重建 `COMPLETED`；`seckill_reconcile_failover_total{outcome="completed"}` 加一；压测结束后库存审计一致；所有返回 `PROCESSING` 的订单最终为 `COMPLETED` 或 `FAILED`，`MANUAL_REVIEW` 增量为 0。结果写入演练报告 |
 
 ### 故障演练（全部阶段合入后统一执行）
 

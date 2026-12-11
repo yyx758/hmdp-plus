@@ -37,6 +37,7 @@ class SeckillOrderKafkaConsumerTest {
     private SimpleMeterRegistry registry;
     private SeckillOrderKafkaConsumer consumer;
     private Acknowledgment acknowledgment;
+    private com.hmdp.service.SeckillOrderFailureService failureService;
 
     @BeforeEach
     void setUp() {
@@ -44,10 +45,45 @@ class SeckillOrderKafkaConsumerTest {
         outboxMapper = Mockito.mock(SeckillOrderOutboxMapper.class);
         receiptService = Mockito.mock(SeckillOrderReceiptService.class);
         registry = new SimpleMeterRegistry();
+        failureService = Mockito.mock(com.hmdp.service.SeckillOrderFailureService.class);
         consumer = new SeckillOrderKafkaConsumer(consumerService, outboxMapper,
                 Mockito.mock(ISeckillTopBuyerService.class), receiptService,
-                new SeckillDeadLetterInspector(new SeckillConsumerMetrics(registry)));
+                new SeckillDeadLetterInspector(new SeckillConsumerMetrics(registry)),
+                failureService);
         acknowledgment = Mockito.mock(Acknowledgment.class);
+    }
+
+    @Test
+    void stockMismatchFailsOnlyThatMessageAndAcknowledgesLaterOrders() {
+        SeckillOrderMessage first = message(1001L), second = message(1002L);
+        Mockito.when(consumerService.createOrders(Mockito.anyList())).thenThrow(new IllegalStateException());
+        Mockito.when(consumerService.createOrder(first)).thenThrow(new RuntimeException(
+                new com.hmdp.exception.DatabaseStockMismatchException(first.getVoucherId(), 1)));
+        Mockito.when(consumerService.createOrder(second)).thenReturn(order(1002L));
+        Mockito.when(failureService.readStock(first.getVoucherId())).thenReturn(0);
+        consumer.onMessage(Arrays.asList(record(0, first), record(1, second)), acknowledgment);
+        InOrder calls = Mockito.inOrder(failureService, consumerService, acknowledgment, receiptService);
+        calls.verify(failureService).failForInsufficientStock(first, 0);
+        calls.verify(consumerService).createOrder(second);
+        calls.verify(acknowledgment).acknowledge();
+        calls.verify(receiptService).markSuccess(order(1002L));
+        calls.verify(receiptService).markFailed(order(1001L));
+    }
+
+    @Test
+    void missingVoucherKeepsOriginalFailureAndIndex() {
+        SeckillOrderMessage first = message(1001L), second = message(1002L);
+        Mockito.when(consumerService.createOrders(Mockito.anyList())).thenThrow(new IllegalStateException());
+        Mockito.when(consumerService.createOrder(first)).thenReturn(order(1001L));
+        Mockito.when(consumerService.createOrder(second)).thenThrow(
+                new com.hmdp.exception.DatabaseStockMismatchException(second.getVoucherId(), 1));
+        Mockito.when(failureService.readStock(second.getVoucherId())).thenReturn(null);
+        BatchListenerFailedException e = assertThrows(BatchListenerFailedException.class,
+                () -> consumer.onMessage(Arrays.asList(record(0, first), record(1, second)), acknowledgment));
+        assertEquals(1, e.getIndex());
+        assertInstanceOf(com.hmdp.exception.DatabaseStockMismatchException.class, e.getCause());
+        Mockito.verify(failureService, Mockito.never()).failForInsufficientStock(Mockito.any(), Mockito.anyInt());
+        Mockito.verifyNoInteractions(acknowledgment);
     }
 
     @Test

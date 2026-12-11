@@ -33,6 +33,9 @@ class SeckillOrderOutboxMapperBatchIntegrationTest {
     @Autowired
     private SeckillOrderOutboxMapper mapper;
 
+    @Autowired private com.hmdp.service.SeckillReconciliationSnapshotReader snapshots;
+    @Autowired private org.springframework.jdbc.core.JdbcTemplate jdbc;
+
     @Test
     void executesBatchLeaseSendRetryAndCompletionSql() {
         long suffix = System.nanoTime();
@@ -62,6 +65,24 @@ class SeckillOrderOutboxMapperBatchIntegrationTest {
         assertEquals(2, mapper.markCompletedBatchByIds(completionIds));
         assertEquals(2, mapper.countCompletedBatchByIds(completionIds));
         assertEquals(2, mapper.findByOrderIds(orderIds).size());
+    }
+
+    @Test
+    void failedRowsAreExcludedFromSnapshotAndBacklogQueries() {
+        long orderId = 8_600_000_000_000_000L + System.nanoTime() % 100_000_000L;
+        long voucherId = 8_500_000_000L + System.nanoTime() % 100_000_000L;
+        SeckillOrderOutboxEvent failed = SeckillOrderOutboxEvent.pending(orderId, voucherId, orderId, false);
+        jdbc.update("INSERT INTO tb_seckill_voucher(voucher_id, stock, begin_time, end_time) VALUES (?, 10, NOW(), DATE_ADD(NOW(), INTERVAL 1 DAY))", voucherId);
+        assertEquals(1, mapper.insertIgnore(failed));
+        assertEquals(1, mapper.markInsufficientStock(orderId));
+        assertEquals(Collections.singletonList(orderId), mapper.findFailedOrderIds(Collections.singletonList(orderId)));
+        assertEquals(0, mapper.findUnpersistedEvents(voucherId).size());
+        var snapshot = snapshots.read(voucherId, Collections.emptyList());
+        assertEquals(10, snapshot.stock());
+        assertEquals(0, snapshot.unpersisted().size());
+        assertEquals(0, mapper.countUnpersistedReservations(voucherId));
+        org.junit.jupiter.api.Assertions.assertTrue(mapper.countBacklogByStatus().stream()
+                .noneMatch(row -> "FAILED".equals(row.get("status"))));
     }
 
     private SeckillOrderOutboxEvent event(long orderId) {

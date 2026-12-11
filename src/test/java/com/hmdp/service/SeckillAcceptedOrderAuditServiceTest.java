@@ -70,6 +70,24 @@ class SeckillAcceptedOrderAuditServiceTest {
     }
 
     @Test
+    void failedOutboxFinishesReceiptWithoutError() {
+        Mockito.when(hashes.get("seckill:{2}:accepted", "1001")).thenReturn("7|2|123|PROCESSING|0");
+        Mockito.when(outboxMapper.findByOrderId(1001L)).thenReturn(
+                SeckillOrderOutboxEvent.pending(1001L, 2L, 7L, false).setStatus("FAILED"));
+        ch.qos.logback.classic.Logger logger = (ch.qos.logback.classic.Logger)
+                org.slf4j.LoggerFactory.getLogger(SeckillAcceptedOrderAuditService.class);
+        ch.qos.logback.core.read.ListAppender<ch.qos.logback.classic.spi.ILoggingEvent> logs =
+                new ch.qos.logback.core.read.ListAppender<>();
+        logs.start(); logger.addAppender(logs);
+        try {
+            service.auditOne(2L, 1001L);
+            Mockito.verify(receiptService).markFailed(new VoucherOrder().setId(1001L).setUserId(7L).setVoucherId(2L));
+            org.junit.jupiter.api.Assertions.assertTrue(logs.list.stream().noneMatch(
+                    e -> e.getLevel().isGreaterOrEqual(ch.qos.logback.classic.Level.ERROR)));
+        } finally { logger.detachAppender(logs); }
+    }
+
+    @Test
     void manualReviewIsNotAutomaticallyRequeued() {
         Mockito.when(hashes.get("seckill:{2}:accepted", "1001"))
                 .thenReturn("7|2|123456789|PROCESSING");

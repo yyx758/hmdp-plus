@@ -27,7 +27,8 @@ public class SeckillOrderConsumerService {
 
     @Transactional(rollbackFor = Exception.class)
     public VoucherOrder createOrder(SeckillOrderMessage message) {
-        return createOrders(Collections.singletonList(message)).get(0);
+        List<VoucherOrder> orders = createOrders(Collections.singletonList(message));
+        return orders.isEmpty() ? null : orders.get(0);
     }
 
     @Transactional(rollbackFor = Exception.class)
@@ -55,6 +56,14 @@ public class SeckillOrderConsumerService {
             }
         }
 
+        List<Long> failed = outboxMapper.findFailedOrderIds(new ArrayList<>(uniqueOrders.keySet()));
+        for (Long orderId : failed) {
+            uniqueOrders.remove(orderId);
+            outboxIdsByOrder.remove(orderId);
+        }
+        if (uniqueOrders.isEmpty()) {
+            return Collections.emptyList();
+        }
         List<VoucherOrder> orders = new ArrayList<>(uniqueOrders.values());
         persistenceService.createVoucherOrders(orders);
         List<Long> orderIds = new ArrayList<>(uniqueOrders.keySet());

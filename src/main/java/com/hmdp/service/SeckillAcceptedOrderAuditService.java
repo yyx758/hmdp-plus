@@ -17,7 +17,7 @@ import org.springframework.stereotype.Service;
 import java.util.Collections;
 import java.util.List;
 
-/** Advances accepted orders by orderId; it never changes Redis stock or purchase eligibility. */
+/** Advances accepted orders; failed outboxes release eligibility without changing Redis stock. */
 @Slf4j
 @Service
 public class SeckillAcceptedOrderAuditService {
@@ -142,7 +142,9 @@ public class SeckillAcceptedOrderAuditService {
             return;
         }
         verifyIdentity(orderId, userId, voucherId, event.getUserId(), event.getVoucherId());
-        if (SeckillOrderOutboxEvent.STATUS_MANUAL_REVIEW.equals(event.getStatus())) {
+        if (SeckillOrderOutboxEvent.STATUS_FAILED.equals(event.getStatus())) {
+            receiptService.markFailed(new VoucherOrder().setId(orderId).setUserId(userId).setVoucherId(voucherId));
+        } else if (SeckillOrderOutboxEvent.STATUS_MANUAL_REVIEW.equals(event.getStatus())) {
             log.error("Accepted order requires operator review, orderId={}", orderId);
         } else if (SeckillOrderOutboxEvent.STATUS_COMPLETED.equals(event.getStatus())) {
             log.error("Outbox completed but order is absent, orderId={}", orderId);

@@ -206,6 +206,26 @@ class VoucherOrderSeckillTimeTest {
     }
 
     @Test
+    void failedOutboxReturnsFailure() {
+        Mockito.when(outboxMapper.findByOrderId(1001L)).thenReturn(
+                SeckillOrderOutboxEvent.pending(1001L, 2L, 7L, false).setStatus("FAILED"));
+        SeckillOrderStatusDTO result = (SeckillOrderStatusDTO) service.querySeckillOrderStatus(1001L, 2L).getData();
+        assertEquals("FAILED", result.getStatus());
+        assertEquals("\u5e93\u5b58\u4e0d\u8db3\uff0c\u62a2\u5238\u5931\u8d25", result.getMessage());
+    }
+
+    @Test
+    void mysqlFailureUsesFailedReceipt() {
+        Mockito.when(voucherOrderMapper.selectById(1001L))
+                .thenThrow(new DataAccessResourceFailureException("mysql down"));
+        Mockito.when(hashOperations.get("seckill:{2}:accepted", "1001"))
+                .thenReturn("7|2|123|FAILED|0");
+        SeckillOrderStatusDTO result = (SeckillOrderStatusDTO) service.querySeckillOrderStatus(1001L, 2L).getData();
+        assertEquals("FAILED", result.getStatus());
+        assertEquals("\u5e93\u5b58\u4e0d\u8db3\uff0c\u62a2\u5238\u5931\u8d25", result.getMessage());
+    }
+
+    @Test
     void doesNotExposeAnotherUsersOutboxStatus() {
         Mockito.when(outboxMapper.findByOrderId(1001L)).thenReturn(
                 SeckillOrderOutboxEvent.pending(1001L, 2L, 8L, false));

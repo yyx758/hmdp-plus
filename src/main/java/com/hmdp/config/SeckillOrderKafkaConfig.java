@@ -160,7 +160,8 @@ public class SeckillOrderKafkaConfig {
                 IllegalArgumentException.class,
                 OrderIdConflictException.class,
                 OrderIdentityConflictException.class,
-                DatabaseStockMismatchException.class);
+                DatabaseStockMismatchException.class,
+                com.hmdp.service.SeckillOrderFailureService.OutboxStateException.class);
     }
 
     /** 不设最大次数与总时长；单次上限必须远小于 max.poll.interval.ms（默认 300 s）。 */

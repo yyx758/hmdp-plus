@@ -2,6 +2,8 @@ package com.hmdp.kafka;
 
 import com.hmdp.entity.VoucherOrder;
 import com.hmdp.exception.OrderIdentityConflictException;
+import com.hmdp.exception.DatabaseStockMismatchException;
+import com.hmdp.service.SeckillOrderFailureService;
 import com.hmdp.kafka.message.SeckillOrderMessage;
 import com.hmdp.kafka.outbox.SeckillOrderOutboxEvent;
 import com.hmdp.mapper.SeckillOrderOutboxMapper;
@@ -21,11 +23,9 @@ import java.util.Collections;
 import java.util.List;
 
 /**
- * 秒杀订单落库消费者。
- *
- * <p>正常路径整批一个事务落库。整批失败时逐条重试以定位出错的那一条，抛出
- * {@link BatchListenerFailedException}：错误处理器提交它之前的 offset，只对这一条按异常类别
- * 处理——永久错误进 DLT，临时故障原地退避重试。同批的其他订单不会因此进入人工核对。</p>
+ * Persists batches atomically and isolates failures in individual transactions.
+ * Confirmed stock shortages are failed automatically; other failures retain the
+ * indexed Kafka error-handler and DLT behavior.
  */
 @Slf4j
 @Component
@@ -36,18 +36,21 @@ public class SeckillOrderKafkaConsumer {
     private final ISeckillTopBuyerService topBuyerService;
     private final SeckillOrderReceiptService receiptService;
     private final SeckillDeadLetterInspector deadLetterInspector;
+    private final SeckillOrderFailureService failureService;
 
     public SeckillOrderKafkaConsumer(
             SeckillOrderConsumerService consumerService,
             SeckillOrderOutboxMapper outboxMapper,
             ISeckillTopBuyerService topBuyerService,
             SeckillOrderReceiptService receiptService,
-            SeckillDeadLetterInspector deadLetterInspector) {
+            SeckillDeadLetterInspector deadLetterInspector,
+            SeckillOrderFailureService failureService) {
         this.consumerService = consumerService;
         this.outboxMapper = outboxMapper;
         this.topBuyerService = topBuyerService;
         this.receiptService = receiptService;
         this.deadLetterInspector = deadLetterInspector;
+        this.failureService = failureService;
     }
 
     @KafkaListener(
@@ -59,9 +62,11 @@ public class SeckillOrderKafkaConsumer {
         int poison = firstUndeserializable(records);
         List<ConsumerRecord<String, SeckillOrderMessage>> head =
                 poison >= 0 ? records.subList(0, poison) : records;
-        List<VoucherOrder> created = persist(head);
+        List<SeckillOrderMessage> failed = new ArrayList<>();
+        List<VoucherOrder> created = persist(head, failed);
         if (poison >= 0) {
             created.forEach(this::afterOrderCreated);
+            failed.forEach(this::afterOrderFailed);
             DeserializationException cause =
                     SeckillDeadLetterInspector.deserializationException(records.get(poison));
             throw new BatchListenerFailedException(
@@ -69,6 +74,7 @@ public class SeckillOrderKafkaConsumer {
         }
         acknowledgment.acknowledge();
         created.forEach(this::afterOrderCreated);
+        failed.forEach(this::afterOrderFailed);
     }
 
     @KafkaListener(
@@ -87,7 +93,8 @@ public class SeckillOrderKafkaConsumer {
         acknowledgment.acknowledge();
     }
 
-    private List<VoucherOrder> persist(List<ConsumerRecord<String, SeckillOrderMessage>> records) {
+    private List<VoucherOrder> persist(List<ConsumerRecord<String, SeckillOrderMessage>> records,
+                                       List<SeckillOrderMessage> failed) {
         if (records.isEmpty()) {
             return Collections.emptyList();
         }
@@ -100,24 +107,58 @@ public class SeckillOrderKafkaConsumer {
         } catch (RuntimeException batchFailure) {
             log.warn("Seckill order batch failed, locating the failing record, size={}",
                     messages.size(), batchFailure);
-            return persistOneByOne(messages);
+            return persistOneByOne(messages, failed);
         }
     }
 
-    /** 每条一个独立事务；遇到第一条失败就停下，把已成功的订单做完后处理再上报下标。 */
-    private List<VoucherOrder> persistOneByOne(List<SeckillOrderMessage> messages) {
+    /** Each message has its own transaction; only confirmed stock shortages are absorbed. */
+    private List<VoucherOrder> persistOneByOne(List<SeckillOrderMessage> messages,
+                                                List<SeckillOrderMessage> failed) {
         List<VoucherOrder> created = new ArrayList<>(messages.size());
         for (int index = 0; index < messages.size(); index++) {
             SeckillOrderMessage message = messages.get(index);
             try {
-                created.add(consumerService.createOrder(message));
+                VoucherOrder order = consumerService.createOrder(message);
+                if (order != null) created.add(order);
             } catch (RuntimeException e) {
+                RuntimeException failure = e;
+                try {
+                    if (message != null && hasStockMismatch(e)) {
+                        Integer stock = failureService.readStock(message.getVoucherId());
+                        if (stock != null && stock < 1) {
+                            VoucherOrder existing = failureService.failForInsufficientStock(message, stock);
+                            if (existing == null) failed.add(message);
+                            else created.add(existing);
+                            continue;
+                        }
+                    }
+                } catch (RuntimeException checkFailure) {
+                    failure = checkFailure;
+                }
                 created.forEach(this::afterOrderCreated);
+                failed.forEach(this::afterOrderFailed);
                 throw new BatchListenerFailedException("Seckill order message failed, orderId="
-                        + (message == null ? null : message.getOrderId()), e, index);
+                        + (message == null ? null : message.getOrderId()), failure, index);
             }
         }
         return created;
+    }
+
+    private static boolean hasStockMismatch(Throwable error) {
+        java.util.Set<Throwable> seen = java.util.Collections.newSetFromMap(new java.util.IdentityHashMap<>());
+        for (Throwable cause = error; cause != null && seen.add(cause); cause = cause.getCause()) {
+            if (cause instanceof DatabaseStockMismatchException) return true;
+        }
+        return false;
+    }
+
+    private void afterOrderFailed(SeckillOrderMessage message) {
+        try {
+            receiptService.markFailed(new VoucherOrder().setId(message.getOrderId())
+                    .setUserId(message.getUserId()).setVoucherId(message.getVoucherId()));
+        } catch (RuntimeException e) {
+            log.error("Could not refresh failed-order receipt, orderId={}", message.getOrderId(), e);
+        }
     }
 
     private static int firstUndeserializable(List<ConsumerRecord<String, SeckillOrderMessage>> records) {

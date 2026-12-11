@@ -52,6 +52,18 @@ public interface SeckillOrderOutboxMapper extends BaseMapper<SeckillOrderOutboxE
             "</script>"})
     List<Long> selectExistingOrderIds(@Param("orderIds") List<Long> orderIds);
 
+    @Select({"<script>",
+            "SELECT order_id FROM tb_seckill_order_outbox WHERE status = 'FAILED' AND order_id IN ",
+            "<foreach collection='orderIds' item='orderId' open='(' separator=',' close=')'>",
+            "#{orderId}</foreach>", "</script>"})
+    List<Long> findFailedOrderIds(@Param("orderIds") List<Long> orderIds);
+
+    @Update("UPDATE tb_seckill_order_outbox SET status = 'FAILED', completed_time = NOW(), "
+            + "updated_time = NOW(), last_error = 'INSUFFICIENT_STOCK', "
+            + "relay_owner = NULL, relay_lease_until = NULL "
+            + "WHERE order_id = #{orderId} AND status IN ('PENDING', 'SENT')")
+    int markInsufficientStock(@Param("orderId") Long orderId);
+
     @Select("SELECT id, event_id AS eventId, order_id AS orderId, voucher_id AS voucherId, "
             + "user_id AS userId, auto_issued AS autoIssued, status, retry_count AS retryCount, "
             + "next_retry_time AS nextRetryTime, last_error AS lastError, "

@@ -103,6 +103,14 @@ groups:
         annotations:
           summary: "秒杀订单消费 5 分钟内重试超过 50 次（异常 {{ $labels.exception }}），分区可能已停住"
 
+      - alert: SeckillOrderFailedAtPersist
+        expr: increase(seckill_order_failed_total{reason="insufficient_stock"}[10m]) > 0
+        for: 0m
+        labels: { severity: warning }
+        annotations:
+          summary: "秒杀订单因库存不足自动判失败"
+          description: "Redis 库存曾经虚高；若刚发生主从切换，请确认切换后重建已完成；若没有切换，请排查 bug 或人工改数。用户已自动处理，无需人工补偿。"
+
       - alert: SeckillOrderDeadLettered
         expr: sum by (reason) (increase(seckill_consumer_dlt_total[5m])) > 0
         for: 0m

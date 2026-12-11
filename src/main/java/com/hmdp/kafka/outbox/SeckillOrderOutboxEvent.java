@@ -15,6 +15,7 @@ public class SeckillOrderOutboxEvent {
 
     public static final String STATUS_PENDING = "PENDING";
     public static final String STATUS_SENT = "SENT";
+    public static final String STATUS_FAILED = "FAILED";
     public static final String STATUS_COMPLETED = "COMPLETED";
     public static final String STATUS_MANUAL_REVIEW = "MANUAL_REVIEW";
 
