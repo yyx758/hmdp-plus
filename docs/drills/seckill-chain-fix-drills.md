@@ -1,7 +1,7 @@
 # 秒杀链路修复：故障演练报告
 
 - 日期：2026-12-10
-- 分支：`feat/seckill-reconcile-audit`（阶段 1–5 及补充修复 F1–F9 全部合入）
+- 分支：`feat/seckill-reconcile-audit`（阶段 1–5 及补充修复 F1–F10 全部合入）
 - 环境：本地 Compose `hm-dianping-dev`。MySQL 8.0.46，Kafka 3.9.2 单 broker（12 分区），Redis 6.2 一主两从加 3 个 Sentinel，单应用实例
 - 设计与验收依据：[docs/seckill-chain-fix-spec.md](../seckill-chain-fix-spec.md)，见“故障演练”和“演练中发现的补充修复”两节
 
@@ -19,7 +19,7 @@
 | 5 消费积压、凭证滞留、对账放弃 | 通过 | 积压 12050 条；三条告警触发；恢复后无重复订单 |
 | 告警 | 全部现场触发 | 本 spec 新增的 8 条秒杀告警都在演练中现场触发过，并有规则单元测试 |
 
-演练暴露了 8 个问题（F1–F6、F8、F9），均已修复并复验。另补充了规则单元测试（F7）。
+演练暴露了 9 个问题（F1–F6、F8–F10），均已修复并复验。另补充了规则单元测试（F7）。全部演练、告警和压测已在最终代码上重新执行一遍，见“HEAD 复验”一节。
 
 ## 演练 1：数据库中断
 
@@ -109,6 +109,29 @@ seckill_accept_replica_unconfirmed_total 1369
 - 再用运维令牌调用对账接口返回 `COMPLETED`，Redis 库存 0、购买集合 50，与 MySQL 一致。
 - 鉴权：错误令牌返回 403（F9 修复后），未登录返回 401，未配置令牌返回 404。
 
+## HEAD 复验（2026-12-11）
+
+为确认最终代码的行为，把全部演练、告警注入和压测在最终代码上重新执行了一遍。应用镜像从 `737cd1c` 构建（之后的 `753cfa0` 只改了监控目录与文档，不涉及应用代码）。单元测试与集成测试在 `1cfc59f` 上重跑：254 个，0 失败。
+
+| 项目 | 券 | 结果 |
+| --- | --- | --- |
+| 演练 1：MySQL `pause` 30 s | 9200000006 | 30000 COMPLETED，订单 30000（去重 30000），库存 0，`MANUAL_REVIEW` 0 → 0 |
+| 演练 1d：MySQL `stop` 180 s | 9200000007 | 80000 COMPLETED，订单 80000（去重 80000），库存 0，`MANUAL_REVIEW` 0；重试 82 次，`SeckillConsumerRetrying` 触发 |
+| 死信告警注入 | — | 毒消息、垃圾 DLT 记录、无对应订单的 DLT 记录：`SeckillOrderDeadLettered`、`SeckillDeadLetterUnrecoverable`、`SeckillDeadLetterRetrying` 触发；`seckill_dlt_retries_total` 只有 `IllegalStateException` 序列，垃圾记录没有计入（F6） |
+| 演练 2：kill 主节点 node-1 | 10896892963 | 1980 个 `PROCESSING` 全部落库，20 个“服务器异常”，LOST 0，库存差额 0 |
+| 演练 3：停止两个副本 | 10896892964 | 100/100 `UNKNOWN`，Redis 库存不变 |
+| 演练 4：副本间歇暂停 | 10896892965 | 1845 `PROCESSING` + 1155 `UNKNOWN` 全部落库，库存差额 0；`replica_unconfirmed` = 1155，`SeckillReplicaUnconfirmed` 触发 |
+| 演练 5：积压、凭证滞留、对账放弃 | 9200000009、9200000010、10896892968 | 积压 24050；占住租约时对账等待 31 s 后返回 `ABORTED`；错误令牌 403，未登录 401；`SeckillAuditDeferred`（推迟 25 次）、`SeckillReconcileAborted`、`SeckillOutboxResendSuppressed` 触发；释放租约后返回 `COMPLETED`；恢复普通配置后 12000/12000/50 全部落库，无重复订单，库存 0，未闭环凭证 0，积压 0，Redis 购买集合 50；普通配置下接口 404 |
+| 排空压测，1 实例 × 6 并发，12 分区 | 9200000011 | N=100000，204 s，490 TPS，死锁 0，库存与订单一致 |
+| 排空压测，3 实例 × 6 并发，12 分区 | 9200000012 | N=100000，81 s，1235 TPS，是阶段 2 基线 565 TPS 的 2.18 倍，满足 2 倍目标；死锁 0，库存与订单一致；每个实例分到 4 个分区 |
+
+说明：
+
+- 单实例 490 TPS 低于阶段 2 基线 565 TPS。基线是 6 分区、按 voucherId 分区；现在是 12 分区、按 orderId 分区，热点转移到 `tb_seckill_voucher` 单行行锁。吞吐靠多实例扩展，验收目标按 3 实例对比基线。
+- 复验期间 Docker Desktop 中途停止过一次，重启后发现 F10：Prometheus 加载规则失败并反复重启。修复后重新执行了演练 5。
+- 演练 5 的前两次尝试无效，原因在外层包装脚本：全局导出了 `MSYS_NO_PATHCONV=1`，Git Bash 不再转换路径，Windows 版 curl 无法写入 `/tmp` 下的响应文件。这和应用代码无关。修正包装脚本后第三次通过。前两次尝试服务端已建好券 10896892966 和 10896892967，这两张券已在清理时一并删除。
+- 清理：上表所有券以及 10896892966、10896892967 在 MySQL 中的数据和 Redis key 都已删除（共删除 key 38 个、`login:token:drill-*` 5208 个），演练临时目录已删除。另外，阶段 3 压测券 10896892957 在活动券注册表里还有残留成员和 handoff 租约 key，也已一并删除。之后应用恢复为普通配置的单实例，Redis 为 node-1 主、node-2 和 node-3 从，主消费组和 DLT 消费组积压为 0，Prometheus ready。
+
 ## 测试计划逐项追溯
 
 下表把 spec“测试计划与验收标准”中的每个用例对应到具体证据。测试结果先在提交 `9193287` 上取得，又于 2026-12-10 在 `1cfc59f`（工作区干净）上重跑一遍：254 个测试，0 失败、0 错误、0 跳过。`1cfc59f` 之后只改过本报告。
@@ -178,6 +201,7 @@ seckill_accept_replica_unconfirmed_total 1369
 | F7 | `promtool test rules` | SUCCESS；变异检查（阈值改成 500）后用例失败 | 通过 |
 | F8 | 控制器与服务测试；现场返回 `ABORTED` 并触发告警 | `SeckillManualReviewControllerTest`（5 个）；`SeckillOrderReconciliationServiceTest.alreadyRunningWhenRecoveryGateIsNotAcquired` 等；演练 5 | 通过 |
 | F9 | 403/404 保留，其它异常行为不变；现场错误令牌返回 403 | `WebExceptionAdviceTest`（3 个）；现场 403、401、404 | 通过 |
+| F10 | 规则目录只含规则文件；promtool 检查与测试通过；Prometheus 重启后加载全部规则 | `rules/` 下只有 `hm-dianping.yml`；`check rules` 17 条 SUCCESS，`test rules` SUCCESS；重启后 ready，`/api/v1/rules` 返回 17 条告警规则 | 通过 |
 
 ## 告警验证
 
@@ -209,6 +233,7 @@ seckill_accept_replica_unconfirmed_total 1369
 | F7 | 告警表达式缺少回归保护 | promtool 规则单元测试 |
 | F8 | 对账重建没有任何触发入口 | `reconcileVoucher` 返回结果，运维接口 `POST /internal/seckill-orders/vouchers/{v}/reconcile` |
 | F9 | 全局异常兜底吞掉 `ResponseStatusException`，运维接口的 404/403/401 实际都返回 200 | 按异常自带的状态码返回 |
+| F10 | F7 的规则测试文件放在 Prometheus 规则目录中，Prometheus 重启后加载失败并反复重启 | 测试文件移到 `docker/monitoring/rule-tests/` |
 
 人工处理记录：DLT 消费组 `hmdp-seckill-order-dlt` 被旧测试消息卡住（这些消息来自已删除的压测券，不对应真实订单）。停止应用后，把该消费组的 offset 重置到最新，并删除测试消费组 `hmdp-batch-mapper-integration-test`。
 
