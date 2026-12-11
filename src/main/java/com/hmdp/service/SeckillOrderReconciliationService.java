@@ -3,7 +3,6 @@ package com.hmdp.service;
 import com.hmdp.utils.SeckillKeys;
 import com.hmdp.entity.SeckillVoucher;
 import com.hmdp.kafka.outbox.SeckillOrderOutboxEvent;
-import com.hmdp.mapper.SeckillOrderOutboxMapper;
 import lombok.extern.slf4j.Slf4j;
 import io.micrometer.core.instrument.MeterRegistry;
 import io.micrometer.core.instrument.Counter;
@@ -46,7 +45,6 @@ public class SeckillOrderReconciliationService {
 
     private final ISeckillVoucherService voucherService;
     private final SeckillReconciliationSnapshotReader snapshotReader;
-    private final SeckillOrderOutboxMapper outboxMapper;
     private final SeckillOrderHandoffService handoffService;
     private final StringRedisTemplate stringRedisTemplate;
     private final long recoveryLeaseSeconds;
@@ -58,7 +56,6 @@ public class SeckillOrderReconciliationService {
     public SeckillOrderReconciliationService(
             ISeckillVoucherService voucherService,
             SeckillReconciliationSnapshotReader snapshotReader,
-            SeckillOrderOutboxMapper outboxMapper,
             SeckillOrderHandoffService handoffService,
             StringRedisTemplate stringRedisTemplate,
             MeterRegistry meterRegistry,
@@ -74,7 +71,6 @@ public class SeckillOrderReconciliationService {
         this.snapshotReader = snapshotReader;
         this.pauseWaitSeconds = Math.max(0, pauseWaitSeconds);
         this.aborted = meterRegistry.counter("seckill.reconcile.aborted");
-        this.outboxMapper = outboxMapper;
         this.handoffService = handoffService;
         this.stringRedisTemplate = stringRedisTemplate;
         this.recoveryLeaseSeconds = recoveryLeaseSeconds;
@@ -133,7 +129,19 @@ public class SeckillOrderReconciliationService {
                 log.error("Seckill reconciliation aborted: relay pause timed out, voucherId={}", voucherId);
                 return SeckillReconcileOutcome.ABORTED;
             }
-            SeckillReconciliationSnapshotReader.Snapshot snapshot = snapshotReader.read(voucherId);
+            List<SeckillOrderOutboxEvent> handoffEvents = new ArrayList<>();
+            List<Long> handoffOrderIds = new ArrayList<>();
+            Set<String> handoffMembers = handoffService.findAll(voucherId);
+            if (handoffMembers != null) {
+                for (String member : handoffMembers) {
+                    SeckillOrderOutboxEvent event = handoffService.parse(voucherId, member);
+                    if (event != null) {
+                        handoffEvents.add(event);
+                        handoffOrderIds.add(event.getOrderId());
+                    }
+                }
+            }
+            SeckillReconciliationSnapshotReader.Snapshot snapshot = snapshotReader.read(voucherId, handoffOrderIds);
             List<SeckillOrderOutboxEvent> unpersisted = snapshot.unpersisted();
             Set<Long> reservedOrderIds = new LinkedHashSet<>();
             Set<Long> purchasedUserIds = new LinkedHashSet<>();
@@ -149,7 +157,7 @@ public class SeckillOrderReconciliationService {
             }
 
             int handoffOnlyReservations = mergeHandoffReservations(
-                    voucherId, reservedOrderIds, purchasedUserIds);
+                    handoffEvents, reservedOrderIds, purchasedUserIds, snapshot.handoffOrderIdsInOutbox());
             int expectedStock = Math.max(0,
                     snapshot.stock() - reservedOrderIds.size() - handoffOnlyReservations);
 
@@ -224,23 +232,16 @@ public class SeckillOrderReconciliationService {
     }
 
     private int mergeHandoffReservations(
-            Long voucherId, Set<Long> reservedOrderIds, Set<Long> purchasedUserIds) {
-        Set<String> members = handoffService.findAll(voucherId);
-        if (members == null) {
-            return 0;
-        }
+            List<SeckillOrderOutboxEvent> handoffEvents, Set<Long> reservedOrderIds,
+            Set<Long> purchasedUserIds, Set<Long> handoffOrderIdsInOutbox) {
         int handoffOnly = 0;
-        for (String member : members) {
-            SeckillOrderOutboxEvent event = handoffService.parse(voucherId, member);
-            if (event == null) {
-                continue;
-            }
+        for (SeckillOrderOutboxEvent event : handoffEvents) {
             purchasedUserIds.add(event.getUserId());
             if (reservedOrderIds.contains(event.getOrderId())) {
                 continue;
             }
             // Outbox 已存在但 Handoff 删除失败时不能重复扣减库存。
-            if (outboxMapper.findByOrderId(event.getOrderId()) == null) {
+            if (!handoffOrderIdsInOutbox.contains(event.getOrderId())) {
                 handoffOnly++;
             }
         }

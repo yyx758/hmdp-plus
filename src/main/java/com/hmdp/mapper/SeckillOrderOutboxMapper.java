@@ -45,6 +45,13 @@ public interface SeckillOrderOutboxMapper extends BaseMapper<SeckillOrderOutboxE
             "</script>"})
     List<SeckillOrderOutboxEvent> findByOrderIds(@Param("orderIds") List<Long> orderIds);
 
+    @Select({"<script>",
+            "SELECT order_id FROM tb_seckill_order_outbox WHERE order_id IN ",
+            "<foreach collection='orderIds' item='orderId' open='(' separator=',' close=')'>",
+            "#{orderId}</foreach>",
+            "</script>"})
+    List<Long> selectExistingOrderIds(@Param("orderIds") List<Long> orderIds);
+
     @Select("SELECT id, event_id AS eventId, order_id AS orderId, voucher_id AS voucherId, "
             + "user_id AS userId, auto_issued AS autoIssued, status, retry_count AS retryCount, "
             + "next_retry_time AS nextRetryTime, last_error AS lastError, "

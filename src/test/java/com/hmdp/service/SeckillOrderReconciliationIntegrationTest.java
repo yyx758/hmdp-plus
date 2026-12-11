@@ -121,4 +121,14 @@ class SeckillOrderReconciliationIntegrationTest {
         expected.add(Long.toString(firstOrder + 500));
         assertEquals(expected, redis.opsForSet().members(SeckillKeys.buyers(voucherId)));
     }
+    @Test void snapshotIncludesCompletedOutboxRows() {
+        jdbc.update("INSERT INTO tb_seckill_voucher(voucher_id, stock, begin_time, end_time) VALUES (?, 10, NOW(), DATE_ADD(NOW(), INTERVAL 1 DAY))", voucherId);
+        assertEquals(1, outbox.insertIgnore(SeckillOrderOutboxEvent.pending(firstOrder, voucherId, firstOrder, false)));
+        jdbc.update("UPDATE tb_seckill_order_outbox SET status = 'COMPLETED', completed_time = NOW() WHERE order_id = ?", firstOrder);
+
+        SeckillReconciliationSnapshotReader.Snapshot snapshot = snapshots.read(voucherId, List.of(firstOrder, firstOrder + 1));
+
+        assertTrue(snapshot.unpersisted().isEmpty());
+        assertEquals(Set.of(firstOrder), snapshot.handoffOrderIdsInOutbox());
+    }
 }
