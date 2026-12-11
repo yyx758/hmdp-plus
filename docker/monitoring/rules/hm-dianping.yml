@@ -45,16 +45,16 @@ groups:
         for: 0m
         labels: { severity: critical }
         annotations:
-          summary: "???????????? 3 ?"
-          description: "??????????? Handoff ?????????"
+          summary: "秒杀库存审计连续推迟达到 3 次"
+          description: "有秒杀券仍存在未落库的 Handoff 记录或受理凭证，库存审计无法进行，请按日志中的 voucherId 排查卡住的订单"
 
       - alert: SeckillReconcileAborted
         expr: increase(seckill_reconcile_aborted_total[10m]) > 0
         for: 0m
         labels: { severity: critical }
         annotations:
-          summary: "?????????"
-          description: "?? 10 ??????? Relay ?????????? Relay ???"
+          summary: "秒杀对账重建已放弃"
+          description: "过去 10 分钟内有对账等待 Handoff Relay 暂停确认超时，请检查持有该券租约的 Relay 实例是否假死，确认后重新调用对账接口"
 
       - alert: SeckillOutboxBacklog
         expr: max(seckill_outbox_oldest_age_seconds) > 60
